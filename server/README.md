@@ -1,5 +1,19 @@
 # Ubuntu 24.04 server setup
 
+## Compatibility repair for existing installs
+
+Xray 26.11.9 Reality rejects the TLS handshake sent by sing-box 1.14.4: the latter removes X25519MLKEM768 from its Reality ClientHello, whereas the former requires it. Correct keys can therefore still produce `reality verification failed`. Re-importing the same URI does not fix this mismatch.
+
+For the original installation, copy or stream `repair-reality.sh` to the VDS and run it as root. From the extracted project folder on your computer:
+
+```sh
+ssh root@YOUR_SERVER_IPV4 'bash -s' < server/repair-reality.sh
+```
+
+It verifies the pinned official sing-box 1.14.4 archive and migrates the server to sing-box while retaining all five profiles, UUIDs, private key, short IDs and target. Original Xray binary/configuration remain intact. A systemd drop-in selects the new binary. On a failed startup or server-local proxy request the drop-in is removed and the old service is restarted. A passing local check is not proof that the client's ISP permits the connection. Reconnect AmneziaVPN with the existing VLESS URI and test browsing/voice separately.
+
+The new file `/etc/l0revpn/sing-box.json` also contains the private server key; never distribute it. After migration `local-check.json` is still an Xray loopback test client, not a user profile. The original installer below requires this repair for sing-box 1.14.4 clients.
+
 `setup-reality.sh` installs the official Xray v26.11.9 amd64 binary with a pinned SHA-256, checks the TLS target, generates separate UUIDs/short IDs, validates the configuration and creates a restricted systemd service. No WireGuard/AmneziaWG or management panel is installed.
 
 Copy the installer to your own VDS and run as root:
