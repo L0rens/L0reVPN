@@ -48,6 +48,8 @@ protected:
     }
 public:
     explicit Mascot(QWidget *parent=nullptr):QWidget(parent) {
+        setObjectName("mascot");
+        setAttribute(Qt::WA_TranslucentBackground);
         setFixedHeight(172);
         setAccessibleName("Котик L0re в лавандовом худи с розовым бантом");
         setToolTip("L0re · твой пушистый компаньон");
@@ -85,6 +87,8 @@ class Window final : public QMainWindow {
             list->addItem(o["name"].toString() + "\n" + o["type"].toString().toUpper() + "  ·  " + o["server"].toString());
         }
         if (!profiles.isEmpty()) list->setCurrentRow(qBound(0, old, int(profiles.size()) - 1));
+        connectButton->setEnabled(!profiles.isEmpty());
+        connectButton->setToolTip(profiles.isEmpty() ? "Сначала импортируйте ссылку подключения сервера" : "Запустить локальный прокси");
         save();
     }
     void addProfile() {
@@ -155,6 +159,7 @@ class Window final : public QMainWindow {
         }
         int row = list->currentRow(); if (row < 0) { log("Добавьте и выберите профиль."); return; }
         QString executable = core->text().trimmed();
+        if (executable.isEmpty()) { executable=QStandardPaths::findExecutable("sing-box"); core->setText(executable); }
         if (!QFileInfo(executable).isExecutable()) { QMessageBox::warning(this,"Ядро","Выберите исполняемый файл sing-box. Ядро скачивается отдельно из официального репозитория."); return; }
         if (!runtime.isValid()) { log("Не удалось создать временный каталог."); return; }
         auto out = profiles[row].toObject()["outbound"].toObject(); out["tag"] = "proxy";
@@ -172,7 +177,7 @@ class Window final : public QMainWindow {
     }
 public:
     Window() {
-        setWindowTitle("L0reVPN · soft paws edition"); resize(1080,850); setMinimumSize(860,800);
+        setWindowTitle("L0reVPN · soft paws edition"); resize(1080,850); setMinimumSize(780,520);
         auto root = new QWidget; setCentralWidget(root); auto outer = new QHBoxLayout(root); outer->setContentsMargins(0,0,0,0); outer->setSpacing(0);
         auto side = new QFrame; side->setObjectName("sidebar"); side->setFixedWidth(260); auto sl = new QVBoxLayout(side); sl->setContentsMargins(22,30,22,24);
         auto brand = new QLabel("L0re<span style='color:#a9588b'>VPN</span>"); brand->setObjectName("brand"); sl->addWidget(brand);
@@ -181,10 +186,15 @@ public:
         auto import = new QPushButton("＋  Импорт VLESS"); sl->addWidget(import);
         auto remove = new QPushButton("Удалить профиль"); sl->addWidget(remove);
         auto privacy = new QLabel("/\\_/\\\n( ˶ᵔ ᵕ ᵔ˶ )\n\nЛокальные настройки\nБез аккаунта и телеметрии"); privacy->setWordWrap(true); sl->addSpacing(18); sl->addWidget(privacy); outer->addWidget(side);
-        auto main = new QVBoxLayout; main->setContentsMargins(38,30,38,28); main->setSpacing(18); outer->addLayout(main,1);
+        auto content = new QWidget;
+        auto main = new QVBoxLayout(content); main->setContentsMargins(30,26,30,26); main->setSpacing(18);
+        main->setSizeConstraint(QLayout::SetMinimumSize);
+        auto scroll = new QScrollArea; scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidget(content); outer->addWidget(scroll,1);
         auto heading = new QLabel("Мягкие лапки. Свой маршрут."); heading->setObjectName("heading"); main->addWidget(heading);
         auto sub = new QLabel("Пастельное настроение · Linux / Windows  ♡"); sub->setObjectName("muted"); main->addWidget(sub);
         auto card = new QFrame; card->setObjectName("card"); auto cl = new QVBoxLayout(card); cl->setContentsMargins(26,24,26,24);
+        cl->setSizeConstraint(QLayout::SetMinimumSize);
         mascot = new Mascot; cl->addWidget(mascot);
         status = new QLabel("Отключено"); status->setAlignment(Qt::AlignCenter); status->setObjectName("status"); cl->addWidget(status);
         endpoint = new QLabel("Выберите профиль слева"); endpoint->setAlignment(Qt::AlignCenter); cl->addWidget(endpoint);
@@ -193,8 +203,8 @@ public:
         auto form = new QHBoxLayout; protocol = new QComboBox;
         for (auto pair : QList<QPair<QString,QString>>{{"VLESS · Reality / TLS","vless"},{"VMess","vmess"},{"Trojan · TLS","trojan"},{"Shadowsocks","shadowsocks"},{"Hysteria 2 · QUIC","hysteria2"},{"TUIC · QUIC","tuic"},{"SOCKS5","socks"},{"HTTP CONNECT","http"}}) protocol->addItem(pair.first,pair.second);
         form->addWidget(protocol,1); auto add = new QPushButton("Создать профиль"); form->addWidget(add); main->addLayout(form);
-        auto coreRow = new QHBoxLayout; core = new QLineEdit(settings.value("core").toString()); core->setPlaceholderText("Путь к sing-box / sing-box.exe"); auto browse = new QPushButton("Выбрать ядро"); coreRow->addWidget(core,1); coreRow->addWidget(browse); main->addLayout(coreRow);
-        main->addWidget(new QLabel("ЖУРНАЛ ЯДРА")); logs = new QPlainTextEdit; logs->setReadOnly(true); logs->setMaximumBlockCount(600); main->addWidget(logs,1);
+        auto coreRow = new QHBoxLayout; core = new QLineEdit(settings.value("core",QStandardPaths::findExecutable("sing-box")).toString()); core->setPlaceholderText("Путь к sing-box / sing-box.exe"); auto browse = new QPushButton("Выбрать ядро"); coreRow->addWidget(core,1); coreRow->addWidget(browse); main->addLayout(coreRow);
+        main->addWidget(new QLabel("ЖУРНАЛ ЯДРА")); logs = new QPlainTextEdit; logs->setReadOnly(true); logs->setMinimumHeight(110); logs->setMaximumBlockCount(600); main->addWidget(logs,1);
         setStyleSheet(R"(
             QWidget { background:#fcf7fd; color:#59415f; font-family:'Segoe UI','Noto Sans',sans-serif; font-size:13px; }
             QFrame#sidebar { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #f9e4f0,stop:1 #eee6fb); border-right:1px solid #e5cfe5; }
@@ -204,6 +214,7 @@ public:
             QLabel#heading { font-size:25px; font-weight:700; color:#65416d; } QLabel#muted { color:#896e92; }
             QFrame#card { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #fff1f7,stop:1 #eee6ff); border:1px solid #e5cde8; border-radius:26px; }
             QFrame#card QLabel { background:transparent; }
+            QWidget#mascot { background:transparent; }
             QLabel#status { font-size:24px; font-weight:700; color:#70497b; }
             QPushButton { background:#f4e7f5; color:#69476e; border:1px solid #dec8e4; padding:11px 16px; border-radius:13px; }
             QPushButton:hover { background:#eddaef; border-color:#bb89b4; }
@@ -212,6 +223,7 @@ public:
             QPushButton:disabled { background:#f1eaf3; color:#a99cac; border-color:#e5dce9; }
             QPushButton#primary { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #f6afd0,stop:1 #cbb5f2); color:#51325f; font-weight:700; font-size:16px; border:1px solid #d49cc9; border-radius:16px; }
             QPushButton#primary:hover { background:#efc5e8; }
+            QPushButton#primary:disabled { background:#eee4f2; color:#a38ba9; border-color:#e1d1e7; }
             QListWidget { border:0; background:transparent; outline:0; }
             QListWidget::item { padding:15px 8px; border-radius:13px; margin-bottom:5px; }
             QListWidget::item:hover { background:#f8edf9; }
