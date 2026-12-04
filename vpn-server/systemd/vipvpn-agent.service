@@ -1,0 +1,32 @@
+[Unit]
+Description=L0reVPN WireGuard peer agent
+After=wg-quick@l0revpn.service
+Requires=wg-quick@l0revpn.service
+PartOf=wg-quick@l0revpn.service
+
+[Service]
+Type=simple
+Group=vipvpn-agent
+EnvironmentFile=/etc/vipvpn/agent.env
+RuntimeDirectory=vipvpn
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0077
+ExecStart=/usr/bin/python3 /usr/local/lib/vipvpn/agent.py --interface l0revpn --pool-index ${VPN_POOL_INDEX}
+ExecStopPost=/usr/bin/python3 /usr/local/lib/vipvpn/agent.py --interface l0revpn --pool-index ${VPN_POOL_INDEX} --clear
+Restart=on-failure
+RestartSec=2
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ReadWritePaths=/run/vipvpn
+InaccessiblePaths=/etc/wireguard
+
+[Install]
+WantedBy=multi-user.target

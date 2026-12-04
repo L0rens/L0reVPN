@@ -1,0 +1,17 @@
+[Unit]
+Description=L0reVPN tunnel DNS
+Requires=wg-quick@l0revpn.service
+After=wg-quick@l0revpn.service
+PartOf=wg-quick@l0revpn.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/vipvpn/dnsmasq.ini
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

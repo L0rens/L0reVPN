@@ -1,0 +1,62 @@
+name: vipvpn-production
+services:
+  db:
+    image: postgres:16-alpine
+    env_file: ${VIPVPN_DATABASE_ENV:-.env.production.db}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  backend:
+    build: ./backend
+    env_file: ${VIPVPN_BACKEND_ENV:-.env.production.backend}
+    environment:
+      APP_ENV: production
+      APP_ORIGIN: "https://${VPN_API_HOST:?Set VPN_API_HOST}"
+      PGHOST: db
+      VPN_MAINTENANCE: "1"
+      VPN_AGENTS_FILE: /etc/vipvpn/agents.json
+    group_add:
+      - "${VPN_AGENT_GID:?Set VPN_AGENT_GID}"
+    volumes:
+      - "${VPN_AGENTS_FILE:-/etc/vipvpn/agents.json}:/etc/vipvpn/agents.json:ro"
+      - "${VPN_AGENT_RUN_DIR:-/run/vipvpn}:/run/vipvpn:ro"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  admin:
+    build: ./admin-panel
+    restart: unless-stopped
+  proxy:
+    image: caddy:2-alpine
+    environment:
+      VPN_API_HOST: ${VPN_API_HOST:?Set VPN_API_HOST}
+      NO_PROXY: backend,admin,localhost,127.0.0.1
+      no_proxy: backend,admin,localhost,127.0.0.1
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infra/caddy/Caddyfile.prod:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+      admin:
+        condition: service_started
+    restart: unless-stopped
+volumes:
+  db_data:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,19 @@
+{$VPN_API_HOST} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+	handle /healthz {
+		reverse_proxy backend:8000
+	}
+	handle_path /api/* {
+		reverse_proxy backend:8000 {
+			header_up X-VPN-Client-IP {remote_host}
+		}
+	}
+	handle {
+		reverse_proxy admin:80
+	}
+}

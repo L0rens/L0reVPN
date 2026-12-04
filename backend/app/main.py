@@ -1,4 +1,6 @@
+import asyncio
 import os
+from contextlib import asynccontextmanager, suppress
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Request
@@ -9,9 +11,22 @@ from fastapi.responses import JSONResponse
 from .admin import router as admin_router
 from .auth import router as auth_router
 from .db import connect
+from .maintenance import maintain
 from .vpn import router as vpn_router
 
-app = FastAPI(title="VIP VPN Control Plane", root_path="/api")
+@asynccontextmanager
+async def lifespan(_app):
+    task = asyncio.create_task(maintain()) if os.getenv("VPN_MAINTENANCE") == "1" else None
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(title="VIP VPN Control Plane", root_path="/api", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[os.environ["APP_ORIGIN"]],

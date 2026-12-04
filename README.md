@@ -84,3 +84,17 @@ Access token действует 15 минут. Refresh token ротируетс�
 Изменённые файлы этапа включают `admin-panel/`, `backend/app/admin.py`
 и миграцию `0003_peer_block.py`. Тесты API запускаются той же командой,
 что и в этапе 2.
+
+## Этап 5. Агент WireGuard и production
+
+См. [развёртывание на Ubuntu VDS](docs/deploy.md). Реальный агент
+применяет разрешённые пары ключей и адресов через `wg` и сам
+отзывает просроченные пиры. Запуск его тестов из корня проекта:
+
+```sh
+python3 -m unittest discover -s vpn-server/tests -v
+bash -n vpn-server/setup-ubuntu.sh vpn-server/check.sh
+```
+
+Изменены `vpn-server/`, `backend/app/peers.py`, `maintenance.py`,
+`docker-compose.production.yml` и `infra/caddy/Caddyfile.prod`.

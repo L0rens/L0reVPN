@@ -1,8 +1,11 @@
 import base64
 import binascii
+import json
 import os
 import time
 from datetime import timedelta
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -10,7 +13,7 @@ from fastapi import HTTPException
 from .db import connect
 
 SERVER_FIELDS = """id, name, country, city, hostname, host(current_ip) AS current_ip,
-    wireguard_port, public_key, status, load_percent, ping_ms, is_active, last_health_check_at"""
+    wireguard_port, public_key, status, load_percent, ping_ms, is_active, last_health_check_at, disk_percent, memory_percent"""
 DEVICE_FIELDS = """id, device_name, platform, platform_version, app_version, public_key,
     peer_identifier, host(last_ip) AS last_ip, last_seen_at, revoked_at, created_at, updated_at"""
 LEASE = timedelta(seconds=90)
@@ -68,12 +71,18 @@ def agent_config(key):
     # Credentials and agent addresses are controlled by deployment configuration.
     # An administrator changes the public WireGuard endpoint through the API.
     if os.getenv("APP_ENV") == "development":
-        return os.environ["VPN_AGENT_URL"], os.environ["VPN_AGENT_SECRET"]
-    import json
-    from pathlib import Path
+        return os.environ["VPN_AGENT_URL"], os.environ["VPN_AGENT_SECRET"], None
     mapping = json.loads(Path(os.environ["VPN_AGENTS_FILE"]).read_text())
     spec = mapping[key]
-    return spec["url"], spec["secret"]
+    if spec.get("socket"):
+        socket_path = Path(spec["socket"])
+        if not socket_path.is_absolute():
+            raise ValueError("invalid agent socket")
+        return "http://agent", spec["secret"], str(socket_path)
+    url = urlsplit(spec["url"])
+    if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
+        raise ValueError("invalid agent URL")
+    return spec["url"], spec["secret"], None
 
 
 def sync_server(server_id):
@@ -102,8 +111,9 @@ def sync_server(server_id):
             row["expires_at"] = row["expires_at"].isoformat()
         started = time.monotonic()
         try:
-            url, secret = agent_config(server["public_key"])
-            with httpx.Client(timeout=3, trust_env=False) as client:
+            url, secret, socket = agent_config(server["public_key"])
+            transport = httpx.HTTPTransport(uds=socket, trust_env=False) if socket else None
+            with httpx.Client(timeout=4, trust_env=False, transport=transport) as client:
                 response = client.put(
                     url.rstrip("/") + "/v1/peers",
                     headers={"Authorization": "Bearer " + secret},
@@ -112,11 +122,17 @@ def sync_server(server_id):
                 response.raise_for_status()
                 metrics = response.json()
                 load = metrics["load_percent"]
-                if not isinstance(load, int) or not 0 <= load <= 100:
-                    raise ValueError("invalid_load")
+                disk = metrics.get("disk_percent")
+                memory = metrics.get("memory_percent")
+                for value in (load, disk, memory):
+                    if value is not None and (type(value) is not int or not 0 <= value <= 100):
+                        raise ValueError("invalid_metrics")
+                handshakes = metrics.get("handshakes", {})
+                if not isinstance(handshakes, dict):
+                    raise ValueError("invalid_handshakes")
         except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError):
             db.execute(
-                """UPDATE vpn_servers SET load_percent = NULL, ping_ms = NULL, last_health_check_at = now(),
+                """UPDATE vpn_servers SET load_percent = NULL, ping_ms = NULL, memory_percent = NULL, disk_percent = NULL, last_health_check_at = now(),
                        status = CASE WHEN status IN ('online', 'offline') THEN 'offline' ELSE status END
                    WHERE id = %s""",
                 (server_id,),
@@ -124,9 +140,21 @@ def sync_server(server_id):
             return False
         ping = round((time.monotonic() - started) * 1000)
         db.execute(
-            """UPDATE vpn_servers SET load_percent = %s, ping_ms = %s, last_health_check_at = now(),
+            """UPDATE vpn_servers SET load_percent = %s, ping_ms = %s, memory_percent = %s, disk_percent = %s, last_health_check_at = now(),
                    status = CASE WHEN status IN ('online', 'offline') THEN 'online' ELSE status END
                WHERE id = %s""",
-            (load, ping, server_id),
+            (load, ping, memory, disk, server_id),
         )
+        keys = {peer["public_key"] for peer in peers}
+        records = [
+            (value, server_id, key) for key, value in handshakes.items()
+            if key in keys and type(value) is int and 0 < value <= time.time() + 10
+        ]
+        if records:
+            with db.cursor() as cursor:
+                cursor.executemany(
+                    """UPDATE server_peers SET last_handshake_at = to_timestamp(%s)
+                       WHERE server_id = %s AND public_key = %s AND status = 'active'""",
+                    records,
+                )
         return True

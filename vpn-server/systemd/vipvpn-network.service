@@ -1,0 +1,13 @@
+[Unit]
+Description=L0reVPN forwarding and NAT rules
+Before=wg-quick@l0revpn.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/vipvpn/network.nft
+ExecReload=/usr/sbin/nft -f /etc/vipvpn/network.nft
+ExecStop=/usr/sbin/nft delete table inet vipvpn
+
+[Install]
+WantedBy=multi-user.target
