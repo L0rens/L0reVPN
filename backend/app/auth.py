@@ -213,10 +213,12 @@ def update_me(data: Profile, user: CurrentUser, request: Request):
             ).fetchone()
             if not current or not verify_password(data.password, current["password_hash"]):
                 raise unauthorized()
-            return db.execute(
+            result = db.execute(
                 f"UPDATE users SET email = %s, updated_at = now() WHERE id = %s RETURNING {ACCOUNT_COLUMNS}",
                 (data.email, user["id"]),
             ).fetchone()
+            db.execute("DELETE FROM one_time_tokens WHERE user_id = %s AND purpose = 'reset'", (user["id"],))
+            return result
     except UniqueViolation:
         raise HTTPException(409, "email_in_use") from None
 

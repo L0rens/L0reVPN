@@ -328,7 +328,7 @@ function App() {
       </header>
       <Notice value={error} />
       {page === 'dashboard' && data && <Overview data={data} />}
-      {page === 'settings' && <section className="panel settings"><h2>Учётная запись</h2><p>{account.email}</p><p><a href="/api/docs">Документация API <ArrowRight size={15} /></a></p></section>}
+      {page === 'settings' && <section className="panel settings"><h2>Учётная запись</h2><p>{account.email}</p><p><a href="/api/docs">Документация API <ArrowRight size={15} /></a></p><p><a href="/api/legal/terms">Условия использования <ArrowRight size={15} /></a></p><p><a href="/api/legal/privacy">Конфиденциальность <ArrowRight size={15} /></a></p></section>}
       {paginated && <section className="panel">
         {['users', 'vip'].includes(page) && <div className="filters">
           <label className="search"><Search size={17} /><input type="search" aria-label="Поиск по email" placeholder="Поиск по email" value={search} onChange={(event) => { setSearch(event.target.value); setOffset(0); }} /></label>

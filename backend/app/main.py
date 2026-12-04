@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from .admin import router as admin_router
 from .auth import router as auth_router
 from .db import connect
+from .legal import router as legal_router
 from .maintenance import maintain
 from .vpn import router as vpn_router
 
@@ -36,6 +37,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(vpn_router)
 app.include_router(admin_router)
+app.include_router(legal_router)
 
 
 @app.exception_handler(RequestValidationError)

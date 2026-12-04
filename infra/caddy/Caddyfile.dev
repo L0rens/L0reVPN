@@ -8,6 +8,9 @@
 		reverse_proxy backend:8000
 	}
 	handle_path /api/* {
+        request_body {
+            max_size 32KB
+        }
         reverse_proxy backend:8000 {
             header_up X-VPN-Client-IP {remote_host}
         }

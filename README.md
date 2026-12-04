@@ -119,3 +119,34 @@ GUI работает с отдельной службой Go и поддержи
 и NetworkManager. Установка Ubuntu, Debian, Arch, тесты VPN-брокера,
 маршрутов и DNS описаны в [linux-client/README.md](linux-client/README.md).
 Изменены `linux-client/` и общий desktop-клиент в `windows-client/App/`.
+
+## Этап 9. Проверка и выпуск
+
+Приложения используют один каталог узлов и один аккаунт. Выбран стек
+PostgreSQL с собственной JWT-авторизацией. Для локальной разработки
+применяется Compose с mock-агентом, для VDS — [production Compose и
+инструкция Ubuntu](docs/deploy.md). Проверьте DNS и доступность HTTPS
+перед входом в приложения. Правила доступны в API на `/legal/terms`
+и `/legal/privacy`, логирование трафика отключено в реализации сервиса.
+
+Если база размещена в Supabase, используйте её как PostgreSQL.
+Настройте `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`
+и TLS-режим `PGSSLMODE=verify-full` с доверенным CA (`PGSSLROOTCERT`).
+Для production Compose переопределите `PGHOST` и зависимость локального
+`db` отдельным override-файлом. Alembic применяет те же миграции,
+а работу с токенами по-прежнему выполняет API. Supabase Auth сервису
+не требуется.
+
+| Проверка | Как повторить |
+| --- | --- |
+| Compose, PostgreSQL, OpenAPI и mock-узлы | `./tests/smoke-compose.sh` после запуска development Compose |
+| Авторизация, VIP, доступ устройств и Admin API | `docker compose --env-file .env.development exec -T backend python -m unittest discover -s tests -v` |
+| Серверный агент, отзыв, истечение аренды | `python3 -m unittest discover -s vpn-server/tests -v` |
+| Android APK и JVM-тесты | `gradle :app:testDebugUnitTest :app:assembleDebug` в `android-client` |
+| Desktop API, состояние, IPC и окно входа | `dotnet test windows-client/Tests/LoreVpn.Tests.csproj` |
+| Брокер Linux, маршруты, DNS и истечение аренды | `go test ./...` в `linux-client/broker` |
+| Реальный WireGuard | На VDS и целевых системах проверить подключение, внешний IP, DNS, смену адреса и отключение при отзыве VIP |
+
+Тесты агента и брокера используют имитацию системных сетевых команд.
+Сборка приложений и API-тесты могут выполняться без реального VPN.
+Перед выдачей VIP выполните последнюю строку на целевых системах.
