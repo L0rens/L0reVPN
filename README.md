@@ -27,3 +27,26 @@ docker compose --env-file .env.development exec backend alembic current
 Изменённые файлы этапа включают `docker-compose.yml`, `.env.example`,
 `.env.development`, `backend/migrations/`, `infra/caddy/`,
 `admin-panel/` и `vpn-server/mock/`.
+
+## Этап 2. Аккаунты, токены и VIP
+
+На работающем development-стенде можно создать тестовые записи.
+
+```sh
+docker compose --env-file .env.development exec backend python -m app.cli seed
+docker compose --env-file .env.development exec -T backend python -m unittest discover -s tests -v
+```
+
+Пользователи `admin@vpn.test`, `vip@vpn.test`, `expired@vpn.test` и
+`blocked@vpn.test` используют dev-only пароль `dev-only-vpn-password`.
+В production создавайте администратора интерактивно через
+`python -m app.cli create-admin <email>`. OpenAPI доступен в `/api/docs`.
+
+Access token действует 15 минут. Refresh token ротируется при обновлении,
+а выход отзывает сессию. При вычислении VIP учитываются обе даты и
+сохранённый статус. Чтобы доставлять коды восстановления, настройте
+`SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` и при необходимости
+`SMTP_USERNAME` с `SMTP_PASSWORD`. SMTP должен поддерживать STARTTLS.
+
+Изменённые файлы этапа включают `backend/app/auth.py`, `security.py`,
+`db.py`, `cli.py`, `main.py` и `backend/tests/`.

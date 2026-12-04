@@ -8,7 +8,9 @@
 		reverse_proxy backend:8000
 	}
 	handle_path /api/* {
-		reverse_proxy backend:8000
+        reverse_proxy backend:8000 {
+            header_up X-VPN-Client-IP {remote_host}
+        }
 	}
 	handle {
 		reverse_proxy admin:80

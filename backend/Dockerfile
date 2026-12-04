@@ -7,4 +7,4 @@ RUN --mount=type=secret,id=proxy_ca \
     && pip install --no-cache-dir -r requirements.txt
 COPY --chown=10001:10001 . .
 USER 10001:10001
-CMD ["sh", "-ec", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers"]
+CMD ["sh", "-ec", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers --no-access-log"]
