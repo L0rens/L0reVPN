@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ $# -eq 1 && -n "$1" && "$1" != root ]] || { echo "Usage: $0 <desktop-user>" >&2; exit 2; }
+[[ $(id -u) == 0 ]] || { echo "Run the installer as root." >&2; exit 1; }
+id "$1" >/dev/null
+for dependency in systemctl wg; do
+    command -v "$dependency" >/dev/null || { echo "Missing dependency: $dependency" >&2; exit 1; }
+done
+if ! { command -v wg-quick >/dev/null && command -v resolvectl >/dev/null; } && ! command -v nmcli >/dev/null; then
+    echo 'Install wg-quick with systemd-resolved or NetworkManager.' >&2
+    exit 1
+fi
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+[[ -x "$root/publish/lorevpn-broker" && -x "$root/publish/app/LoreVpn" ]] || {
+    echo 'Build the broker and publish the desktop app before installing.' >&2
+    exit 1
+}
+getent group lorevpn >/dev/null || groupadd --system lorevpn
+usermod -aG lorevpn "$1"
+install -d -m 0755 /usr/local/libexec /opt/lorevpn
+install -m 0755 "$root/publish/lorevpn-broker" /usr/local/libexec/lorevpn-broker
+install -m 0644 "$root/systemd/lorevpn-broker.service" /etc/systemd/system/
+cp -r --preserve=mode "$root/publish/app/." /opt/lorevpn/
+ln -sfn /opt/lorevpn/LoreVpn /usr/local/bin/lorevpn
+systemctl daemon-reload
+systemctl enable lorevpn-broker.service
+systemctl restart lorevpn-broker.service
+printf 'Installed. Sign out and back in to apply group membership. Run lorevpn as %s.\n' "$1"

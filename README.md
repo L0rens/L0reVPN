@@ -112,3 +112,10 @@ Windows-приложение на Avalonia использует отдельну
 WireGuard для Windows. Инструкция сборки, установки, запуска и диагностики
 находится в [windows-client/README.md](windows-client/README.md).
 Изменённые файлы этапа расположены в `windows-client/`.
+
+## Этап 8. Linux
+
+GUI работает с отдельной службой Go и поддерживает systemd-resolved
+и NetworkManager. Установка Ubuntu, Debian, Arch, тесты VPN-брокера,
+маршрутов и DNS описаны в [linux-client/README.md](linux-client/README.md).
+Изменены `linux-client/` и общий desktop-клиент в `windows-client/App/`.

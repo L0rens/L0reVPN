@@ -28,38 +28,49 @@ internal sealed class LoreApp : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows client requires Windows.");
-            var secrets = new WindowsSecrets();
+            var windows = OperatingSystem.IsWindows();
+            if (!windows && !OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+            ISecretStore secrets = OperatingSystem.IsWindows() ? new WindowsSecrets() : new LinuxSecrets();
+            ILocalBroker broker = windows ? new NamedPipeBroker() : new UnixBroker();
             using var png = Assembly.GetExecutingAssembly().GetManifestResourceStream("LoreVpn.App.icon.png")
                 ?? Assembly.GetExecutingAssembly().GetManifestResourceNames()
                     .Where(name => name.EndsWith(".icon.png", StringComparison.Ordinal))
                     .Select(Assembly.GetExecutingAssembly().GetManifestResourceStream).FirstOrDefault()
                 ?? throw new IOException("Application icon missing");
             var icon = new WindowIcon(png);
-            var controller = new VpnController(secrets, new NamedPipeBroker(), new HttpClient(new HttpClientHandler
+            var controller = new VpnController(secrets, broker, new HttpClient(new HttpClientHandler
             {
                 AllowAutoRedirect = false,
                 AutomaticDecompression = DecompressionMethods.All,
             }) { Timeout = TimeSpan.FromSeconds(9) });
             var window = new MainWindow(controller) { Icon = icon };
             desktop.MainWindow = window;
-            var tray = new TrayIcon { Icon = icon, ToolTipText = "L0reVPN", IsVisible = true };
-            var menu = new NativeMenu();
-            var show = new NativeMenuItem("Открыть L0reVPN");
-            var exit = new NativeMenuItem("Выйти");
-            show.Click += (_, _) => { window.Show(); window.Activate(); };
-            exit.Click += async (_, _) => { await window.ShutdownAsync(); tray.Dispose(); desktop.Shutdown(); };
-            menu.Add(show);
-            menu.Add(exit);
-            tray.Menu = menu;
-            tray.Clicked += (_, _) => { window.Show(); window.Activate(); };
-            SetTray(tray);
-            desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            if (desktop.Args?.Contains("--background") == true)
-                window.Opened += (_, _) => window.Hide();
+            if (windows) ConfigureTray(desktop, window, icon, controller);
+            else desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
         }
         base.OnFrameworkInitializationCompleted();
     }
 
-    private void SetTray(TrayIcon tray) => TrayIcon.SetIcons(this, new TrayIcons { tray });
+    private void ConfigureTray(IClassicDesktopStyleApplicationLifetime desktop, MainWindow window, WindowIcon icon, VpnController controller)
+    {
+        var tray = new TrayIcon { Icon = icon, ToolTipText = "L0reVPN", IsVisible = true };
+        var menu = new NativeMenu();
+        var show = new NativeMenuItem("Открыть L0reVPN");
+        var exit = new NativeMenuItem("Выйти");
+        show.Click += (_, _) => { window.Show(); window.Activate(); };
+        exit.Click += async (_, _) => { await window.ShutdownAsync(); tray.Dispose(); desktop.Shutdown(); };
+        menu.Add(show);
+        menu.Add(exit);
+        tray.Menu = menu;
+        tray.Clicked += (_, _) => { window.Show(); window.Activate(); };
+        TrayIcon.SetIcons(this, new TrayIcons { tray });
+        controller.Changed += status => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            tray.ToolTipText = status.Stage == VpnStage.Connected ? "L0reVPN · Подключён" : "L0reVPN";
+            window.ShowStatusNotice(status.Stage);
+        });
+        desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        if (desktop.Args?.Contains("--background") == true)
+            window.Opened += (_, _) => window.Hide();
+    }
 }

@@ -1,0 +1,142 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testLease(expires time.Time) (*lease, string) {
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{22}, 32))
+	return &lease{Endpoint: "lt.vpn.test:51820", ServerKey: key, Addresses: []string{"10.1.0.2/32", "fd64:7669:7076:1::2/128"},
+		AllowedIPs: []string{"0.0.0.0/0", "::/0"}, DNS: []string{"10.1.0.1"}, Keepalive: 25, LeaseExpires: expires}, key
+}
+
+func TestValidationAndFrameLimit(t *testing.T) {
+	now := time.Now()
+	spec, key := testLease(now.Add(90 * time.Second))
+	if err := validateTunnel(spec, key, now); err != nil {
+		t.Fatal(err)
+	}
+	spec.DNS = []string{"10.1.0.1\nPostUp = value"}
+	if err := validateTunnel(spec, key, now); err == nil {
+		t.Fatal("expected invalid DNS")
+	}
+	buffer := &bytes.Buffer{}
+	if err := binary.Write(buffer, binary.LittleEndian, uint32(maxFrame+1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readFrame(buffer); err == nil {
+		t.Fatal("expected invalid frame length")
+	}
+}
+
+func TestRoutesDNSAndCleanup(t *testing.T) {
+	for _, mode := range []string{"resolved", "networkmanager"} {
+		t.Run(mode, func(t *testing.T) {
+			spec, key := testLease(time.Now().Add(time.Minute))
+			var invoked []string
+			n := network{runtime: t.TempDir(), mode: mode, run: func(_ context.Context, name string, args ...string) (string, error) {
+				invoked = append(invoked, name+" "+strings.Join(args, " "))
+				if name == "wg" {
+					return spec.ServerKey + "\t100", nil
+				}
+				return "", nil
+			}}
+			ctx := context.Background()
+			if err := n.up(ctx, spec, key); err != nil {
+				t.Fatal(err)
+			}
+			config, marker := n.paths()
+			raw, err := os.ReadFile(config)
+			if err != nil || !bytes.Contains(raw, []byte("AllowedIPs = 0.0.0.0/0, ::/0")) {
+				t.Fatal("expected IPv4 and IPv6 full tunnel", err)
+			}
+			info, err := os.Stat(config)
+			if err != nil || info.Mode().Perm() != 0600 {
+				t.Fatal("expected a private temporary config", err)
+			}
+			if err := n.down(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{config, marker} {
+				if _, err := os.Stat(name); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("state was not removed")
+				}
+			}
+			expected := []string{"resolvectl dns l0revpn 10.1.0.1", "resolvectl domain l0revpn ~.",
+				"resolvectl revert l0revpn", "wg-quick down " + config}
+			if mode == "networkmanager" {
+				expected = []string{"nmcli connection import --temporary type wireguard file " + config,
+					"nmcli connection up id l0revpn", "nmcli connection delete id l0revpn"}
+			}
+			for _, command := range expected {
+				if !slices.Contains(invoked, command) {
+					t.Errorf("missing %q", command)
+				}
+			}
+		})
+	}
+}
+
+func TestIPCAndExpiredLease(t *testing.T) {
+	runtime := t.TempDir()
+	spec, key := testLease(time.Now().Add(700 * time.Millisecond))
+	ops := network{runtime: runtime, mode: "resolved", run: func(_ context.Context, name string, args ...string) (string, error) {
+		if name == "wg" {
+			return spec.ServerKey + "\t100", nil
+		}
+		return "", nil
+	}}
+	b := &broker{network: ops}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	in, out := net.Pipe()
+	go b.serveConnection(ctx, in)
+	defer out.Close()
+	_ = out.SetDeadline(time.Now().Add(3 * time.Second))
+	data, err := json.Marshal(request{Action: "up", Lease: spec, PrivateKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = binary.Write(out, binary.LittleEndian, uint32(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = out.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	var length uint32
+	if err = binary.Read(out, binary.LittleEndian, &length); err != nil || length > maxFrame {
+		t.Fatal(err, length)
+	}
+	payload := make([]byte, length)
+	var result response
+	if _, err = io.ReadFull(out, payload); err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(payload, &result); err != nil || !result.OK {
+		t.Fatal(err, result)
+	}
+
+	go b.watch(ctx)
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(runtime, "driver")); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatal("VPN outlived its lease")
+}

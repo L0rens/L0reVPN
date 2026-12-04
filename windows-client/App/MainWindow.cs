@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Notifications;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -16,6 +17,8 @@ internal sealed class MainWindow : Window
     private static readonly IBrush Muted = Brush.Parse("#AEBED0");
     private static readonly IBrush Mint = Brush.Parse("#75EAC2");
     private readonly VpnController controller;
+    private readonly WindowNotificationManager notices;
+    private VpnStage lastNotice;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(25) };
     private readonly StackPanel root = new() { Spacing = 16, Margin = new Thickness(24) };
     private readonly CancellationTokenSource lifetime = new();
@@ -42,11 +45,13 @@ internal sealed class MainWindow : Window
         Background = BackgroundColor;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Content = new ScrollViewer { Content = root };
-        Closing += (_, args) =>
+        notices = new WindowNotificationManager(this) { MaxItems = 2 };
+        Closing += async (_, args) =>
         {
             if (allowClose) return;
             args.Cancel = true;
-            Hide();
+            if (OperatingSystem.IsWindows()) Hide();
+            else { await ShutdownAsync(); Close(); }
         };
         controller.Changed += update => Dispatcher.UIThread.Post(() =>
         {
@@ -85,6 +90,16 @@ internal sealed class MainWindow : Window
         if (view.ConnectedServer is not null) await controller.DisconnectAsync(lifetime.Token);
         lifetime.Cancel();
         allowClose = true;
+    }
+
+    public void ShowStatusNotice(VpnStage stage)
+    {
+        if (stage == lastNotice || !IsVisible) return;
+        lastNotice = stage;
+        if (stage == VpnStage.Connected)
+            notices.Show(new Notification("L0reVPN", "VPN подключён", NotificationType.Success));
+        else if (stage == VpnStage.SubscriptionExpired)
+            notices.Show(new Notification("L0reVPN", "VPN отключён. VIP недоступен.", NotificationType.Warning));
     }
 
     private void Draw()
@@ -254,6 +269,12 @@ internal sealed class MainWindow : Window
         {
             var auto = new CheckBox { Content = "Запускать при входе в Windows", IsChecked = Settings.AutoStartEnabled() };
             auto.IsCheckedChanged += (_, _) => { if (OperatingSystem.IsWindows()) Settings.AutoStart(auto.IsChecked == true); };
+            root.Children.Add(auto);
+        }
+        else
+        {
+            var auto = new CheckBox { Content = "Запускать при входе", IsChecked = Settings.LinuxAutoStartEnabled };
+            auto.IsCheckedChanged += (_, _) => Settings.LinuxAutoStart(auto.IsChecked == true);
             root.Children.Add(auto);
         }
         resume = File.Exists(Path.Combine(Settings.Data, "resume"));

@@ -1,0 +1,32 @@
+[Unit]
+Description=L0reVPN desktop WireGuard broker
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Group=lorevpn
+RuntimeDirectory=lorevpn
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+Environment=LOREVPN_DRIVER=auto
+EnvironmentFile=-/etc/lorevpn/broker.env
+UMask=0077
+ExecStart=/usr/local/libexec/lorevpn-broker --driver ${LOREVPN_DRIVER}
+ExecStopPost=/usr/local/libexec/lorevpn-broker --cleanup
+Restart=on-failure
+RestartSec=2
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+ReadOnlyPaths=/proc/sys
+ReadWritePaths=/run/lorevpn /proc/sys/net/ipv4/conf/all/src_valid_mark
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,171 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const tunnelName = "l0revpn"
+
+type runner func(context.Context, string, ...string) (string, error)
+
+type network struct {
+	runtime string
+	mode    string
+	run     runner
+}
+
+func runCommand(parent context.Context, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
+	defer cancel()
+	process := exec.CommandContext(ctx, name, args...)
+	process.Env = append(os.Environ(), "LC_ALL=C")
+	output, err := process.Output()
+	return strings.TrimSpace(string(output)), err
+}
+
+func (n network) choose(ctx context.Context) (string, error) {
+	if n.mode == "resolved" || n.mode == "networkmanager" {
+		return n.mode, nil
+	}
+	if _, err := n.run(ctx, "resolvectl", "status"); err == nil {
+		return "resolved", nil
+	}
+	if state, err := n.run(ctx, "nmcli", "-t", "-f", "RUNNING", "general"); err == nil && state == "running" {
+		return "networkmanager", nil
+	}
+	return "", errors.New("no DNS manager available")
+}
+
+func (n network) paths() (string, string) {
+	return filepath.Join(n.runtime, tunnelName+".conf"), filepath.Join(n.runtime, "driver")
+}
+
+func (n network) up(ctx context.Context, spec *lease, key string) error {
+	mode, err := n.choose(ctx)
+	if err != nil {
+		return err
+	}
+	if err = n.down(ctx); err != nil {
+		return err
+	}
+	config, marker := n.paths()
+	if err = os.WriteFile(config, []byte(renderConfig(spec, key, mode == "networkmanager")), 0600); err != nil {
+		return err
+	}
+	if err = os.WriteFile(marker, []byte(mode), 0600); err != nil {
+		_ = os.Remove(config)
+		return err
+	}
+
+	if mode == "resolved" {
+		if _, err = n.run(ctx, "wg-quick", "up", config); err != nil {
+			return err
+		}
+		for _, arguments := range [][]string{
+			{"dns", tunnelName, spec.DNS[0]}, {"domain", tunnelName, "~."},
+			{"default-route", tunnelName, "yes"},
+		} {
+			if _, err = n.run(ctx, "resolvectl", arguments...); err != nil {
+				return err
+			}
+		}
+	} else {
+		for _, arguments := range [][]string{
+			{"connection", "import", "--temporary", "type", "wireguard", "file", config},
+			{"connection", "modify", "--temporary", "id", tunnelName,
+				"connection.autoconnect", "no", "ipv4.dns", spec.DNS[0], "ipv4.dns-priority", "-42",
+				"ipv4.dns-search", "~.", "ipv4.ignore-auto-dns", "yes", "ipv6.ignore-auto-dns", "yes",
+				"wireguard.ip4-auto-default-route", "true", "wireguard.ip6-auto-default-route", "true"},
+			{"connection", "up", "id", tunnelName},
+		} {
+			if _, err = n.run(ctx, "nmcli", arguments...); err != nil {
+				return err
+			}
+		}
+	}
+	return n.waitHandshake(ctx, spec.ServerKey)
+}
+
+func (n network) waitHandshake(ctx context.Context, key string) error {
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		output, err := n.run(ctx, "wg", "show", tunnelName, "latest-handshakes")
+		if err == nil {
+			for _, line := range strings.Split(output, "\n") {
+				fields := strings.Fields(line)
+				if len(fields) == 2 && fields[0] == key {
+					seen, _ := strconv.ParseInt(fields[1], 10, 64)
+					if seen > 0 {
+						return nil
+					}
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(350 * time.Millisecond):
+		}
+	}
+	return errors.New("no WireGuard handshake")
+}
+
+func (n network) down(ctx context.Context) error {
+	config, marker := n.paths()
+	mode, err := os.ReadFile(marker)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch string(mode) {
+	case "resolved":
+		_, _ = n.run(ctx, "resolvectl", "revert", tunnelName)
+		if _, err = n.run(ctx, "wg-quick", "down", config); err != nil {
+			output, check := n.run(ctx, "wg", "show", "interfaces")
+			if check != nil || containsName(output) {
+				return fmt.Errorf("WireGuard cleanup failed: %w", err)
+			}
+		}
+	case "networkmanager":
+		if _, err = n.run(ctx, "nmcli", "connection", "delete", "id", tunnelName); err != nil {
+			profiles, check := n.run(ctx, "nmcli", "-t", "-f", "NAME", "connection", "show")
+			if check != nil || slicesContainsLine(profiles, tunnelName) {
+				return fmt.Errorf("NetworkManager cleanup failed: %w", err)
+			}
+		}
+	default:
+		return errors.New("invalid cleanup marker")
+	}
+	if err = os.Remove(config); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Remove(marker)
+}
+
+func containsName(output string) bool {
+	for _, name := range strings.Fields(output) {
+		if name == tunnelName {
+			return true
+		}
+	}
+	return false
+}
+
+func slicesContainsLine(value, wanted string) bool {
+	for _, line := range strings.Split(value, "\n") {
+		if line == wanted {
+			return true
+		}
+	}
+	return false
+}

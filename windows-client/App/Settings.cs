@@ -23,6 +23,25 @@ internal static class Settings
         File.WriteAllText(Path.Combine(Data, "origin"), value);
     }
 
+    private static string LinuxStartup => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "autostart", "lorevpn.desktop");
+
+    internal static bool LinuxAutoStartEnabled => File.Exists(LinuxStartup);
+
+    internal static void LinuxAutoStart(bool enabled)
+    {
+        if (!enabled)
+        {
+            File.Delete(LinuxStartup);
+            return;
+        }
+        var executable = Environment.ProcessPath ?? throw new IOException("Application path unavailable");
+        executable = executable.Replace("\\", "\\\\").Replace("\"", "\\\"")
+            .Replace("$", "\\$").Replace("`", "\\`").Replace("%", "%%");
+        Directory.CreateDirectory(Path.GetDirectoryName(LinuxStartup)!);
+        File.WriteAllText(LinuxStartup, $"[Desktop Entry]\nType=Application\nName=L0reVPN\nExec=\"{executable}\"\n");
+    }
+
     [SupportedOSPlatform("windows")]
     internal static void AutoStart(bool enabled)
     {
