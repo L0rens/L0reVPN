@@ -175,11 +175,13 @@ def provision(device_id: UUID, data: Provision, user: CurrentUser, response: Res
             raise HTTPException(503, "server_unavailable")
         affected = revoke(db, "d.id = %s AND p.server_id <> %s", (device_id, data.server_id))
         existing = db.execute(
-            """SELECT id, status FROM server_peers WHERE device_id = %s AND server_id = %s""",
+            """SELECT id, status, blocked_at FROM server_peers WHERE device_id = %s AND server_id = %s""",
             (device_id, data.server_id),
         ).fetchone()
         lease = min(clock() + LEASE, vip["expires_at"])
         if existing:
+            if existing["blocked_at"]:
+                raise HTTPException(403, "peer_revoked")
             peer_id = existing["id"]
             db.execute(
                 """UPDATE server_peers SET lease_expires_at = %s, status = 'active', revoked_at = NULL

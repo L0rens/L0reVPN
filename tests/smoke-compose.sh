@@ -17,6 +17,6 @@ import json, sys
 assert json.load(sys.stdin)["info"]["title"] == "VIP VPN Control Plane"
 '
 curl --fail --silent --show-error "$origin/" >/dev/null
-compose exec -T backend alembic current | tr -d '\r' | grep -q '^0002 (head)$'
+compose exec -T backend alembic current | tr -d '\r' | grep -q '^0003 (head)$'
 compose exec -T mock-vpn python -c "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:9090/healthz').status == 204"
 echo "API, panel, PostgreSQL migration and mock agent: OK"
