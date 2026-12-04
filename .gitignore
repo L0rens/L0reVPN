@@ -18,3 +18,4 @@ obj/
 *.conf
 
 .kotlin/
+publish/

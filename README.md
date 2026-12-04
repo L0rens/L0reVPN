@@ -105,3 +105,10 @@ bash -n vpn-server/setup-ubuntu.sh vpn-server/check.sh
 WireGuard GoBackend. Команды сборки APK, запуска тестов и задания URL
 указаны в [android-client/README.md](android-client/README.md).
 Изменённые файлы этапа расположены в `android-client/`.
+
+## Этап 7. Windows
+
+Windows-приложение на Avalonia использует отдельную службу и официальный
+WireGuard для Windows. Инструкция сборки, установки, запуска и диагностики
+находится в [windows-client/README.md](windows-client/README.md).
+Изменённые файлы этапа расположены в `windows-client/`.

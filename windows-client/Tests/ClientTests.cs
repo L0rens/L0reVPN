@@ -1,0 +1,116 @@
+using System.Net;
+using System.Net.Http.Json;
+using LoreVpn.Core;
+using Xunit;
+
+namespace LoreVpn.Tests;
+
+public sealed class ClientTests
+{
+    private static readonly Guid AccountId = Guid.NewGuid();
+    private static readonly Guid ServerId = Guid.NewGuid();
+    private static readonly Guid DeviceId = Guid.NewGuid();
+
+    private static ClientLease Lease(string endpoint = "lt.vpn.test:51820") =>
+        new(ServerId, DeviceId, endpoint, WireContract.DerivePublicKey(WireContract.GenerateKey()),
+            ["10.1.0.2/32", "fd64:7669:7076:1::2/128"], ["0.0.0.0/0", "::/0"], ["10.1.0.1"], 25,
+            DateTimeOffset.UtcNow.AddSeconds(90));
+
+    [Fact]
+    public void ValidatesAddressAndLeaseForThePrivilegedBroker()
+    {
+        Assert.Null(VpnApi.ParseOrigin("http://api.vpn.test"));
+        Assert.Null(VpnApi.ParseOrigin("https://user@api.vpn.test/api"));
+        Assert.Equal("https://api.vpn.test/api/", VpnApi.ParseOrigin("https://api.vpn.test")?.AbsoluteUri);
+        var key = WireContract.GenerateKey();
+        var lease = Lease();
+        Assert.Contains("Endpoint = lt.vpn.test:51820", WireContract.Config(lease, key));
+        Assert.Throws<FormatException>(() => WireContract.Config(lease with { Dns = ["10.1.0.1\nPostUp = value"] }, key));
+        Assert.Throws<FormatException>(() => WireContract.Config(lease with { LeaseExpiresAt = DateTimeOffset.UtcNow.AddDays(1) }, key));
+    }
+
+    [Fact]
+    public async Task BrokerFrameRoundTripsAndChecksLength()
+    {
+        var request = new BrokerRequest("down");
+        using var buffer = new MemoryStream();
+        await WireContract.WriteAsync(buffer, request, default);
+        buffer.Position = 0;
+        Assert.Equal(request, await WireContract.ReadAsync<BrokerRequest>(buffer, default));
+        using var tooLong = new MemoryStream([0, 0, 8, 0]);
+        await Assert.ThrowsAsync<IOException>(() => WireContract.ReadAsync<BrokerRequest>(tooLong, default));
+    }
+
+    [Fact]
+    public async Task EndpointChangeReplacesTunnelAndExpiredVipDropsIt()
+    {
+        var tunnel = new MockBroker();
+        var store = new TestSecrets();
+        var server = new MockApi();
+        var client = new VpnController(store, tunnel, new HttpClient(server));
+        await client.LoginAsync("https://api.vpn.test", "a@vpn.test", "development-only", false, default);
+        await client.ConnectAsync(ServerId, default);
+        Assert.Equal(VpnStage.Connected, client.Current.Stage);
+        Assert.Contains(tunnel.Requests, request => request.Action == "up" && request.Lease!.Endpoint == server.Endpoint);
+        await client.TickAsync(default);
+        Assert.Equal("renew", tunnel.Requests.Last().Action);
+        server.Endpoint = "lt-new.vpn.test:51820";
+        await client.TickAsync(default);
+        Assert.Equal(VpnStage.Connected, client.Current.Stage);
+        Assert.Equal(new[] { "up", "renew", "down", "up" }, tunnel.Requests.Select(request => request.Action));
+        server.Status = "expired";
+        await client.TickAsync(default);
+        Assert.Equal(VpnStage.SubscriptionExpired, client.Current.Stage);
+        Assert.Equal("down", tunnel.Requests.Last().Action);
+        Assert.All(server.Requests.Where(request => request.Path != "/api/auth/login"), request => Assert.True(request.Authorized));
+    }
+
+    private sealed class MockBroker : ILocalBroker
+    {
+        public List<BrokerRequest> Requests { get; } = [];
+        public Task SendAsync(BrokerRequest request, CancellationToken ct)
+        {
+            Requests.Add(request);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class TestSecrets : ISecretStore
+    {
+        private readonly Dictionary<string, string?> values = [];
+        public string? Get(string name) => values.GetValueOrDefault(name);
+        public void Set(string name, string? value) => values[name] = value;
+    }
+
+    private sealed class MockApi : HttpMessageHandler
+    {
+        private readonly string wireKey = Lease().ServerPublicKey;
+        public string Endpoint = "lt.vpn.test:51820";
+        public string Status = "active";
+        public List<(string Path, bool Authorized)> Requests { get; } = [];
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            Requests.Add((path, request.Headers.Authorization?.Parameter == "access"));
+            var lease = Lease(Endpoint) with { ServerPublicKey = wireKey };
+            object payload = path switch
+            {
+                "/api/auth/login" => new { AccessToken = "access", RefreshToken = "refresh" },
+                "/api/me" => new Account(AccountId, "a@vpn.test"),
+                "/api/me/subscription" => new VpnSubscription(Status, DateTimeOffset.UtcNow.AddDays(1)),
+                "/api/servers" => new VpnNode[] { new(ServerId, "Test", "LT", "Vilnius", "online", 2, 1) },
+                "/api/devices/register" => new ClientDevice(DeviceId, "Test", null),
+                var provision when provision.EndsWith("/provision") => new { ClientSessionToken = "once" },
+                "/api/config/client-session" => request.Headers.Contains("X-Client-Session") ? lease : throw new InvalidOperationException(),
+                "/api/connections/heartbeat" when Status == "active" => new Heartbeat(Endpoint, lease.ServerPublicKey, lease.LeaseExpiresAt),
+                "/api/connections/heartbeat" => new { Detail = "vip_expired" },
+                _ => new { }
+            };
+            var statusCode = path == "/api/connections/heartbeat" && Status != "active" ? HttpStatusCode.Forbidden : HttpStatusCode.OK;
+            return Task.FromResult(new HttpResponseMessage(statusCode)
+            {
+                Content = JsonContent.Create(payload, options: WireContract.Json),
+            });
+        }
+    }
+}

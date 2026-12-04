@@ -1,0 +1,39 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LoreVpn.Core", "Core\LoreVpn.Core.csproj", "{15EEB165-2FFF-4A10-BC44-4963960A2D76}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LoreVpn.App", "App\LoreVpn.App.csproj", "{E9A4F521-2373-464B-AB0F-DA1EC95AAEB9}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LoreVpn.Service", "Service\LoreVpn.Service.csproj", "{03C344CD-2027-4001-8BFF-CC6C86435A48}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LoreVpn.Tests", "Tests\LoreVpn.Tests.csproj", "{9D0424E1-93C4-48D8-809B-0455A94D5735}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{15EEB165-2FFF-4A10-BC44-4963960A2D76}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{15EEB165-2FFF-4A10-BC44-4963960A2D76}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{15EEB165-2FFF-4A10-BC44-4963960A2D76}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{15EEB165-2FFF-4A10-BC44-4963960A2D76}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E9A4F521-2373-464B-AB0F-DA1EC95AAEB9}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E9A4F521-2373-464B-AB0F-DA1EC95AAEB9}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E9A4F521-2373-464B-AB0F-DA1EC95AAEB9}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E9A4F521-2373-464B-AB0F-DA1EC95AAEB9}.Release|Any CPU.Build.0 = Release|Any CPU
+		{03C344CD-2027-4001-8BFF-CC6C86435A48}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{03C344CD-2027-4001-8BFF-CC6C86435A48}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{03C344CD-2027-4001-8BFF-CC6C86435A48}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{03C344CD-2027-4001-8BFF-CC6C86435A48}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9D0424E1-93C4-48D8-809B-0455A94D5735}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9D0424E1-93C4-48D8-809B-0455A94D5735}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9D0424E1-93C4-48D8-809B-0455A94D5735}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9D0424E1-93C4-48D8-809B-0455A94D5735}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

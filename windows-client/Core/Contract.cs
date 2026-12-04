@@ -1,0 +1,148 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Security;
+
+namespace LoreVpn.Core;
+
+public sealed record Account(Guid Id, string Email);
+public sealed record VpnSubscription(string Status, DateTimeOffset? ExpiresAt)
+{
+    public bool Active => Status == "active";
+}
+public sealed record VpnNode(Guid Id, string Name, string Country, string City, string Status, int? PingMs, int? LoadPercent);
+public sealed record ClientDevice(Guid Id, string DeviceName, DateTimeOffset? RevokedAt);
+public sealed record ClientLease(
+    Guid ServerId, Guid DeviceId, string Endpoint, string ServerPublicKey,
+    string[] Addresses, string[] AllowedIps, string[] Dns, int KeepaliveSeconds, DateTimeOffset LeaseExpiresAt);
+public sealed record Heartbeat(string Endpoint, string ServerPublicKey, DateTimeOffset LeaseExpiresAt)
+{
+    public bool Changed(ClientLease lease) => Endpoint != lease.Endpoint || ServerPublicKey != lease.ServerPublicKey;
+}
+public sealed record BrokerRequest(string Action, ClientLease? Lease = null, string? PrivateKey = null,
+    DateTimeOffset? ExpiresAt = null);
+public sealed record BrokerResult(bool Ok, string? Error = null);
+public sealed record ClientView(Account? Account = null, VpnSubscription? Subscription = null,
+    IReadOnlyList<VpnNode>? Nodes = null, VpnStage Stage = VpnStage.AuthenticationRequired,
+    Guid? ConnectedServer = null, DateTimeOffset? ConnectedAt = null, string? Message = null);
+public enum VpnStage
+{
+    Disconnected, Connecting, Connected, Disconnecting, Reconnecting, Error,
+    SubscriptionExpired, ServerUnavailable, AuthenticationRequired
+}
+
+public interface ISecretStore
+{
+    string? Get(string name);
+    void Set(string name, string? value);
+}
+
+public interface ILocalBroker
+{
+    Task SendAsync(BrokerRequest request, CancellationToken cancellationToken);
+}
+
+public static class WireContract
+{
+    public const string PipeName = "L0reVpn.Broker";
+    public const string InterfaceName = "l0revpn";
+    private const int MaxFrame = 8192;
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
+    };
+
+    public static string GenerateKey() =>
+        Convert.ToBase64String(new X25519PrivateKeyParameters(new SecureRandom()).GetEncoded());
+
+    public static string DerivePublicKey(string value) =>
+        Convert.ToBase64String(new X25519PrivateKeyParameters(KeyBytes(value)).GeneratePublicKey().GetEncoded());
+
+    public static bool ValidKey(string? value)
+    {
+        if (value is null) return false;
+        try { _ = KeyBytes(value); return true; }
+        catch (FormatException) { return false; }
+    }
+
+    private static byte[] KeyBytes(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var bytes = Convert.FromBase64String(value);
+        if (bytes.Length != 32 || !bytes.Any(x => x != 0) || Convert.ToBase64String(bytes) != value)
+            throw new FormatException("invalid_key");
+        return bytes;
+    }
+
+    public static void ValidateExpiry(DateTimeOffset expiry)
+    {
+        var duration = expiry - DateTimeOffset.UtcNow;
+        if (duration <= TimeSpan.Zero || duration > TimeSpan.FromSeconds(110))
+            throw new FormatException("invalid_lease");
+    }
+
+    public static string Config(ClientLease lease, string privateKey)
+    {
+        ValidateExpiry(lease.LeaseExpiresAt);
+        if (!ValidKey(privateKey) || !ValidKey(lease.ServerPublicKey) || !ValidEndpoint(lease.Endpoint) ||
+            lease.Addresses is not [var addr4, var addr6] || !ValidAddress(addr4, "/32", AddressFamily.InterNetwork) ||
+            !ValidAddress(addr6, "/128", AddressFamily.InterNetworkV6) ||
+            lease.Dns is not [var dns] || !ValidAddress(dns, "", AddressFamily.InterNetwork) ||
+            lease.AllowedIps is not ["0.0.0.0/0", "::/0"] || lease.KeepaliveSeconds != 25)
+            throw new FormatException("invalid_tunnel_parameters");
+
+        return $"""
+            [Interface]
+            PrivateKey = {privateKey}
+            Address = {addr4}, {addr6}
+            DNS = {dns}
+
+            [Peer]
+            PublicKey = {lease.ServerPublicKey}
+            Endpoint = {lease.Endpoint}
+            AllowedIPs = 0.0.0.0/0, ::/0
+            PersistentKeepalive = 25
+
+            """;
+    }
+
+    private static bool ValidAddress(string? value, string suffix, AddressFamily family) =>
+        value is not null && value.EndsWith(suffix, StringComparison.Ordinal) &&
+        !value.Any(c => char.IsWhiteSpace(c) || c == '%') &&
+        IPAddress.TryParse(value[..(value.Length - suffix.Length)], out var ip) && ip.AddressFamily == family;
+
+    private static bool ValidEndpoint(string? endpoint)
+    {
+        if (endpoint is null) return false;
+        var separator = endpoint.LastIndexOf(':');
+        if (separator <= 0 || !int.TryParse(endpoint[(separator + 1)..], out var port) || port is < 1 or > 65535)
+            return false;
+        var host = endpoint[..separator];
+        return host.Length <= 253 && host.Contains('.') && Uri.CheckHostName(host) == UriHostNameType.Dns &&
+            endpoint.All(c => char.IsAsciiLetterOrDigit(c) || c is ':' or '.' or '-');
+    }
+
+    public static async Task WriteAsync<T>(Stream stream, T value, CancellationToken cancellationToken)
+    {
+        var body = JsonSerializer.SerializeToUtf8Bytes(value, Json);
+        if (body.Length > MaxFrame) throw new IOException("invalid_broker_frame");
+        var length = new byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(length, body.Length);
+        await stream.WriteAsync(length, cancellationToken);
+        await stream.WriteAsync(body, cancellationToken);
+        await stream.FlushAsync(cancellationToken);
+    }
+
+    public static async Task<T> ReadAsync<T>(Stream stream, CancellationToken cancellationToken)
+    {
+        var prefix = new byte[4];
+        await stream.ReadExactlyAsync(prefix, cancellationToken);
+        var length = BinaryPrimitives.ReadInt32LittleEndian(prefix);
+        if (length is < 1 or > MaxFrame) throw new IOException("invalid_broker_frame");
+        var buffer = new byte[length];
+        await stream.ReadExactlyAsync(buffer, cancellationToken);
+        return JsonSerializer.Deserialize<T>(buffer, Json) ?? throw new IOException("invalid_broker_payload");
+    }
+}

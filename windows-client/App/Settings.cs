@@ -1,0 +1,81 @@
+using System.Reflection;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text;
+using LoreVpn.Core;
+using Microsoft.Win32;
+
+namespace LoreVpn.App;
+
+internal static class Settings
+{
+    internal static string Data { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "L0reVPN");
+
+    internal static string Origin =>
+        File.Exists(Path.Combine(Data, "origin")) ? File.ReadAllText(Path.Combine(Data, "origin")) :
+        Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(metadata => metadata.Key == "L0reVpn.ApiUrl")?.Value ?? "";
+
+    internal static void SaveOrigin(string value)
+    {
+        Directory.CreateDirectory(Data);
+        File.WriteAllText(Path.Combine(Data, "origin"), value);
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static void AutoStart(bool enabled)
+    {
+        using var entry = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+        if (enabled)
+        {
+            var executable = Environment.ProcessPath ?? throw new IOException("Application path unavailable");
+            entry.SetValue("L0reVPN", $"\"{executable}\" --background");
+        }
+        else entry.DeleteValue("L0reVPN", false);
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static bool AutoStartEnabled()
+    {
+        using var entry = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+        return entry?.GetValue("L0reVPN") is string;
+    }
+}
+
+[SupportedOSPlatform("windows")]
+internal sealed class WindowsSecrets : ISecretStore
+{
+    private static string PathFor(string name) =>
+        Path.Combine(Settings.Data, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name))) + ".dpapi");
+
+    public string? Get(string name)
+    {
+        var path = PathFor(name);
+        if (!File.Exists(path)) return null;
+        return Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser));
+    }
+
+    public void Set(string name, string? value)
+    {
+        var path = PathFor(name);
+        if (value is null)
+        {
+            File.Delete(path);
+            return;
+        }
+        Directory.CreateDirectory(Settings.Data);
+        var temporary = path + ".tmp";
+        var plaintext = Encoding.UTF8.GetBytes(value);
+        try
+        {
+            File.WriteAllBytes(temporary, ProtectedData.Protect(plaintext, null, DataProtectionScope.CurrentUser));
+            File.Move(temporary, path, true);
+        }
+        finally
+        {
+            Array.Clear(plaintext);
+            File.Delete(temporary);
+        }
+    }
+}
