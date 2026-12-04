@@ -1,4 +1,6 @@
 import argparse
+import base64
+import hashlib
 import getpass
 
 from .auth import Register
@@ -35,6 +37,33 @@ def seed():
                        VALUES (%s, 'active', now() - interval '2 days', now() + %s::interval)""",
                     (row["id"], "30 days" if name == "vip" else "-1 day"),
                 )
+
+        for name, city, hostname, ip in (
+            ("Lithuania mock", "Vilnius", "lt.vpn.test", "192.0.2.10"),
+            ("Netherlands mock", "Amsterdam", "nl.vpn.test", "192.0.2.20"),
+        ):
+            marker = base64.b64encode(hashlib.sha256(name.encode()).digest()).decode()
+            db.execute(
+                """INSERT INTO vpn_servers
+                       (name, country, city, hostname, current_ip, wireguard_port, public_key, status, last_health_check_at)
+                   SELECT %s, %s, %s, %s, %s, 51820, %s, 'online', now()
+                   WHERE NOT EXISTS (SELECT 1 FROM vpn_servers WHERE public_key = %s)""",
+                (name, "LT" if city == "Vilnius" else "NL", city, hostname, ip, marker, marker),
+            )
+        marker = base64.b64encode(hashlib.sha256(b"development-only device placeholder").digest()).decode()
+        device = db.execute(
+            """INSERT INTO devices (user_id, device_name, platform, public_key)
+               SELECT id, 'Test laptop', 'linux', %s FROM users WHERE email = 'vip@vpn.test'
+               ON CONFLICT (public_key) DO NOTHING RETURNING id, user_id""",
+            (marker,),
+        ).fetchone()
+        if device:
+            db.execute(
+                """INSERT INTO connection_events (user_id, device_id, server_id, event_type)
+                   SELECT %s, %s, id, 'connect_started' FROM vpn_servers WHERE hostname = 'lt.vpn.test'
+                   ORDER BY id LIMIT 1""",
+                (device["user_id"], device["id"]),
+            )
 
 
 def main():

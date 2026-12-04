@@ -1,0 +1,103 @@
+import base64
+import os
+import unittest
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from app.cli import seed
+from app.db import connect
+from app.main import app
+
+
+class VPN(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        seed()
+        cls.client = TestClient(app)
+        cls.ip = {"X-VPN-Client-IP": str(uuid4())}
+        cls.vip = cls.login("vip")
+        cls.expired = cls.login("expired")
+
+    @classmethod
+    def login(cls, name):
+        response = cls.client.post(
+            "/auth/login", headers=cls.ip,
+            json={"email": f"{name}@vpn.test", "password": "dev-only-vpn-password"},
+        )
+        return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+    def call(self, method, route, body=None, headers=None, status=200):
+        response = self.client.request(method, route, json=body, headers=headers or self.vip)
+        self.assertEqual(response.status_code, status, response.text)
+        return response.json() if response.content else None
+
+    def new_device(self):
+        return self.call("POST", "/devices/register", {
+            "device_name": "Test Linux", "platform": "linux",
+            "public_key": base64.b64encode(os.urandom(32)).decode(),
+        })
+
+    def provision(self, device_id, server_id, status=200):
+        return self.call("POST", f"/devices/{device_id}/provision", {"server_id": server_id}, status=status)
+
+    def redeem(self, entry, status=200):
+        return self.call("GET", "/config/client-session", headers={
+            **self.vip, "X-Client-Session": entry["client_session_token"],
+        }, status=status)
+
+    def test_expired_cannot_list_or_register(self):
+        self.call("GET", "/servers", headers=self.expired, status=403)
+        self.call("POST", "/devices/register", {
+            "device_name": "Test Linux", "platform": "linux",
+            "public_key": base64.b64encode(os.urandom(32)).decode(),
+        }, headers=self.expired, status=403)
+
+    def test_switch_address_change_and_revoke(self):
+        servers = self.call("GET", "/servers")
+        first = next(server for server in servers if server["country"] == "LT")
+        second = next(server for server in servers if server["country"] == "NL")
+        device = self.new_device()
+        other = self.new_device()
+        entry = self.provision(device["id"], first["id"])
+        config = self.redeem(entry)
+        self.assertEqual(config["server_public_key"], first["public_key"])
+        self.assertNotIn("private_key", config)
+        self.redeem(entry, status=404)
+        other_config = self.redeem(self.provision(other["id"], first["id"]))
+        self.assertNotEqual(config["addresses"], other_config["addresses"])
+        connection = {"device_id": device["id"], "server_id": first["id"]}
+        updated = "lt-new.vpn.test"
+        try:
+            with connect() as db:
+                db.execute(
+                    "UPDATE vpn_servers SET hostname = %s, current_ip = %s WHERE id = %s",
+                    (updated, "192.0.2.99", first["id"]),
+                )
+            health = self.call("POST", f"/servers/{first['id']}/ping")
+            self.assertEqual(health["current_ip"], "192.0.2.99")
+            current = self.call("POST", "/connections/heartbeat", connection)
+            self.assertTrue(current["endpoint"].startswith(updated + ":"))
+        finally:
+            with connect() as db:
+                db.execute(
+                    "UPDATE vpn_servers SET hostname = %s, current_ip = %s WHERE id = %s",
+                    (first["hostname"], first["current_ip"], first["id"]),
+                )
+        second_config = self.redeem(self.provision(device["id"], second["id"]))
+        self.assertEqual(second_config["server_id"], second["id"])
+        self.call("POST", "/connections/validate", connection, status=409)
+        self.call("POST", f"/devices/{device['id']}/revoke", status=204)
+        self.provision(device["id"], second["id"], status=403)
+        self.call("DELETE", f"/me/devices/{other['id']}", status=204)
+
+    def test_unavailable_server(self):
+        server = self.call("GET", "/servers")[0]
+        device = self.new_device()
+        with connect() as db:
+            db.execute("UPDATE vpn_servers SET status = 'maintenance' WHERE id = %s", (server["id"],))
+        try:
+            self.provision(device["id"], server["id"], status=503)
+        finally:
+            with connect() as db:
+                db.execute("UPDATE vpn_servers SET status = %s WHERE id = %s", (server["status"], server["id"]))

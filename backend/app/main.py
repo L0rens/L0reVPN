@@ -8,15 +8,17 @@ from fastapi.responses import JSONResponse
 
 from .auth import router as auth_router
 from .db import connect
+from .vpn import router as vpn_router
 
 app = FastAPI(title="VIP VPN Control Plane", root_path="/api")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[os.environ["APP_ORIGIN"]],
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Client-Session"],
 )
 app.include_router(auth_router)
+app.include_router(vpn_router)
 
 
 @app.exception_handler(RequestValidationError)
