@@ -1,0 +1,358 @@
+package io.lorevpn
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import com.wireguard.android.backend.GoBackend
+import com.wireguard.android.backend.Tunnel
+import com.wireguard.config.Config
+import com.wireguard.config.Interface
+import com.wireguard.config.Peer
+import com.wireguard.crypto.Key
+import com.wireguard.crypto.KeyPair
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.OffsetDateTime
+
+class VpnApp : Application() {
+    internal val controller by lazy { VpnController(this) }
+}
+
+internal class VpnController(private val app: Application) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exclusive = Mutex()
+    private val vault = Vault(app)
+    private val preferences = app.getSharedPreferences("service", Context.MODE_PRIVATE)
+    private val backend by lazy { GoBackend(app) }
+    private val stateFlow = MutableStateFlow(VpnState())
+    val state = stateFlow.asStateFlow()
+    val address: String get() = preferences.getString("origin", null) ?: BuildConfig.API_URL
+    private var api: Api? = null
+    private var account: String? = null
+    private var active: Lease? = null
+    private var heartbeat: Job? = null
+    private val tunnel = object : Tunnel {
+        override fun getName() = "l0revpn"
+        override fun onStateChange(newState: Tunnel.State) {
+            val reportedTunnel = this
+            if (newState == Tunnel.State.DOWN) scope.launch {
+                exclusive.withLock {
+                    if (state.value.stage == Stage.Connected && backend.getState(reportedTunnel) == Tunnel.State.DOWN) {
+                        stopActive()
+                        stateFlow.update { it.copy(stage = Stage.Disconnected, connectedAt = null) }
+                    }
+                }
+            }
+        }
+    }
+
+    init {
+        scope.launch {
+            exclusive.withLock {
+                try {
+                    val origin = apiOrigin(address)
+                    if (origin != null) {
+                        api = Api(vault, origin)
+                        if (api!!.restored()) loadAccount()
+                    }
+                } catch (_: Exception) {
+                    stateFlow.update { it.copy(error = "Не удалось восстановить вход. Войдите снова.") }
+                } finally {
+                    stateFlow.update { it.copy(loading = false) }
+                }
+            }
+        }
+    }
+
+    private fun submit(work: suspend () -> Unit) = scope.launch {
+        exclusive.withLock {
+            stateFlow.update { it.copy(error = null, notice = null) }
+            try {
+                work()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                applyFailure(failure)
+            }
+        }
+    }
+
+    private fun api() = api ?: throw ApiFailure(401, "authentication_required")
+
+    fun authenticate(url: String, email: String, password: String, action: String, resetCode: String = "") = submit {
+        val origin = apiOrigin(url) ?: throw ApiFailure(422, "invalid_api_origin")
+        val service = Api(vault, origin)
+        preferences.edit().putString("origin", origin.toString()).apply()
+        val credentials = obj("email" to email, "password" to password)
+        when (action) {
+            "register" -> {
+                service.public("auth/register", credentials)
+                service.login(email, password)
+            }
+            "forgot" -> {
+                service.public("auth/forgot-password", obj("email" to email))
+                stateFlow.update { it.copy(notice = "Если аккаунт существует, код будет отправлен на email.") }
+                return@submit
+            }
+            "reset" -> {
+                service.public("auth/reset-password", obj("reset_token" to resetCode.trim(), "password" to password))
+                stateFlow.update { it.copy(notice = "Пароль обновлён. Теперь можно войти.") }
+                return@submit
+            }
+            else -> service.login(email, password)
+        }
+        api = service
+        loadAccount()
+    }
+
+    private fun loadAccount() {
+        val info = api().authorized("me") as JSONObject
+        account = info.getString("id")
+        stateFlow.update { it.copy(email = info.getString("email"), stage = Stage.Disconnected) }
+        loadCatalog()
+    }
+
+    private fun loadCatalog() {
+        val vip = api().authorized("me/subscription") as JSONObject
+        val status = vip.getString("status")
+        val nodes = if (status == "active") (api().authorized("servers") as JSONArray).objects().map(Node::from) else emptyList()
+        if (status != "active") stopActive()
+        stateFlow.update {
+            it.copy(vip = status, vipExpiry = vip.optString("expires_at").takeUnless { value -> value == "null" || value.isBlank() },
+                nodes = nodes, selected = it.selected?.takeIf { id -> nodes.any { node -> node.id == id } }
+                    ?: nodes.firstOrNull { node -> node.status == "online" }?.id ?: nodes.firstOrNull()?.id,
+                stage = if (status != "active" || it.stage == Stage.SubscriptionExpired) accessStage(status) else it.stage)
+        }
+    }
+
+    fun select(server: String) {
+        stateFlow.update { it.copy(selected = server) }
+    }
+
+    fun refresh() = submit { loadCatalog() }
+
+    fun devices() = submit {
+        val rows = (api().authorized("me/devices") as JSONArray).objects().map {
+            Device(it.getString("id"), it.getString("device_name"), !it.isNull("revoked_at"))
+        }
+        stateFlow.update { it.copy(devices = rows) }
+    }
+
+    fun removeDevice(id: String) = submit {
+        if (active?.device == id) stopActive()
+        api().authorized("me/devices/$id", method = "DELETE")
+        stateFlow.update { state -> state.copy(devices = state.devices.map { if (it.id == id) it.copy(revoked = true) else it }) }
+    }
+
+    fun logout() = submit {
+        stopActive()
+        try {
+            api().authorized("auth/logout", obj())
+        } finally {
+            api?.clear()
+            account = null
+            stateFlow.value = VpnState(loading = false)
+        }
+    }
+
+    fun denied() {
+        stateFlow.update { it.copy(error = "Android не разрешил VPN. Подтвердите запрос при подключении.") }
+    }
+
+    fun connect() = submit {
+        val server = state.value.selected ?: throw ApiFailure(503, "server_unavailable")
+        stopActive()
+        startMonitor()
+        try {
+            connectWithRetry(server)
+            heartbeat = scope.launch { heartbeatLoop() }
+        } catch (failure: Exception) {
+            stopActive()
+            runCatching { loadCatalog() }
+            throw failure
+        }
+    }
+
+    private suspend fun connectWithRetry(server: String, reconnect: Boolean = false) {
+        var last: Exception = ApiFailure(503, "server_unavailable")
+        repeat(MAX_ATTEMPTS) { attempt ->
+            stateFlow.update {
+                it.copy(stage = if (reconnect || attempt > 0) Stage.Reconnecting else Stage.Connecting)
+            }
+            try {
+                loadCatalog()
+                if (state.value.vip != "active") throw ApiFailure(403, "vip_" + state.value.vip)
+                connectOnce(server)
+                return
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                last = failure
+                if (failure is ApiFailure && failure.code in 400..499) throw failure
+                attemptedDown()
+                if (attempt + 1 < MAX_ATTEMPTS) delay(1000L * (attempt + 1))
+            }
+        }
+        throw last
+    }
+
+    private suspend fun connectOnce(server: String) {
+        val id = account ?: throw ApiFailure(401, "authentication_required")
+        val alias = "wireguard:${api().origin}:$id"
+        val pair = vault.read(alias)?.let { KeyPair(Key.fromBase64(it)) } ?: KeyPair().also {
+            vault.write(alias, it.privateKey.toBase64())
+        }
+        val device = (api().authorized("devices/register", obj(
+            "device_name" to Build.MODEL.take(100), "platform" to "android", "platform_version" to Build.VERSION.RELEASE,
+            "app_version" to BuildConfig.VERSION_NAME, "public_key" to pair.publicKey.toBase64(),
+        )) as JSONObject).getString("id")
+        val provisioned = api().authorized("devices/$device/provision", obj("server_id" to server)) as JSONObject
+        val lease = Lease.from(api().authorized("config/client-session",
+            clientSession = provisioned.getString("client_session_token")) as JSONObject)
+        require(lease.device == device && lease.server == server && lease.expiry > Instant.now())
+        active = lease
+        emitEvent(lease, "connect_started")
+        val config = Config.Builder()
+            .setInterface(Interface.Builder().setKeyPair(pair).parseAddresses(lease.addresses).parseDnsServers(lease.dns).build())
+            .addPeer(Peer.Builder().parseEndpoint(lease.endpoint).parsePublicKey(lease.serverKey)
+                .parseAllowedIPs(lease.routes).setPersistentKeepalive(lease.keepalive).build())
+            .build()
+        if (backend.setState(tunnel, Tunnel.State.UP, config) != Tunnel.State.UP) throw ApiFailure(503, "server_unavailable")
+        val serverKey = Key.fromBase64(lease.serverKey)
+        val deadline = System.nanoTime() + 8_000_000_000
+        while ((backend.getStatistics(tunnel).peer(serverKey)?.latestHandshakeEpochMillis() ?: 0L) == 0L) {
+            if (System.nanoTime() > deadline) throw ApiFailure(503, "server_unavailable")
+            delay(350)
+        }
+        stateFlow.update { it.copy(stage = Stage.Connected, selected = server, connectedAt = Instant.now()) }
+        emitEvent(lease, "connected")
+    }
+
+    private fun connection(lease: Lease) = obj("device_id" to lease.device, "server_id" to lease.server)
+
+    private fun emitEvent(lease: Lease, type: String) {
+        runCatching { api().authorized("connections/events", obj(
+            "device_id" to lease.device, "server_id" to lease.server, "event_type" to type,
+        )) }
+    }
+
+    private suspend fun heartbeatLoop() {
+        while (scope.isActive) {
+            delay(25_000)
+            val keepGoing = exclusive.withLock {
+                val lease = active ?: return@withLock false
+                try {
+                    val result = api().authorized("connections/heartbeat", connection(lease)) as JSONObject
+                    val endpoint = result.getString("endpoint")
+                    val key = result.getString("server_public_key")
+                    if (heartbeatRequiresReconnect(lease, endpoint, key)) {
+                        attemptedDown()
+                        connectWithRetry(lease.server, reconnect = true)
+                    } else {
+                        active = lease.copy(expiry = OffsetDateTime.parse(result.getString("lease_expires_at")).toInstant())
+                    }
+                    true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    attemptedDown()
+                    val denied = failure is ApiFailure && failure.code in 400..499 && failure.code != 429
+                    if (!denied) {
+                        try {
+                            connectWithRetry(lease.server, reconnect = true)
+                            return@withLock true
+                        } catch (retry: CancellationException) {
+                            throw retry
+                        } catch (retry: Exception) {
+                            applyFailure(retry)
+                        }
+                    } else {
+                        applyFailure(failure)
+                    }
+                    stopActive(cancelHeartbeat = false)
+                    false
+                }
+            }
+            if (!keepGoing) break
+        }
+    }
+
+    fun disconnect() = submit {
+        stateFlow.update { it.copy(stage = Stage.Disconnecting) }
+        stopActive()
+        stateFlow.update { it.copy(stage = accessStage(it.vip), connectedAt = null) }
+    }
+
+    private fun attemptedDown() {
+        val lease = active
+        active = null
+        runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) }
+        if (lease != null) runCatching { api().authorized("connections/disconnect", connection(lease)) }
+    }
+
+    private fun stopActive(cancelHeartbeat: Boolean = true) {
+        if (cancelHeartbeat) {
+            heartbeat?.cancel()
+            heartbeat = null
+        }
+        if (active != null) attemptedDown()
+        app.stopService(Intent(app, VpnMonitor::class.java))
+        stateFlow.update { it.copy(connectedAt = null) }
+    }
+
+    private fun startMonitor() {
+        app.startForegroundService(Intent(app, VpnMonitor::class.java))
+    }
+
+    private fun applyFailure(failure: Exception) {
+        val apiFailure = failure as? ApiFailure
+        val detail = apiFailure?.detail.orEmpty()
+        if (detail.startsWith("vip_")) {
+            stopActive()
+            stateFlow.update { it.copy(vip = detail.removePrefix("vip_"), nodes = emptyList(),
+                selected = null, stage = Stage.SubscriptionExpired, error = null) }
+            return
+        }
+        if (apiFailure?.code == 401 && state.value.email != null) {
+            stopActive()
+            api?.clear()
+            account = null
+            stateFlow.value = VpnState(loading = false, error = "Сессия истекла. Войдите снова.")
+            return
+        }
+        val message = when (detail) {
+            "invalid_api_origin" -> "Укажите адрес API с https://."
+            "authentication_required" -> "Проверьте email и пароль."
+            "email_in_use" -> "Этот email уже используется."
+            "invalid_input" -> "Проверьте введённые данные."
+            "invalid_reset_token" -> "Код восстановления неверен или истёк."
+            "device_revoked", "device_registration_denied", "peer_revoked", "peer_unavailable" -> "Доступ устройства отозван или сеанс закончился."
+            "rate_limit" -> "Слишком много запросов. Повторите через минуту."
+            "server_unavailable", "server_not_found" -> "Сервер недоступен. Выберите другой или повторите позже."
+            else -> "Не удалось выполнить запрос. Проверьте интернет и повторите."
+        }
+        stateFlow.update {
+            it.copy(error = message, stage = when {
+                it.email == null -> Stage.AuthenticationRequired
+                it.stage == Stage.Connected && active != null -> Stage.Connected
+                apiFailure?.code == 503 -> Stage.ServerUnavailable
+                else -> Stage.Error
+            })
+        }
+    }
+}

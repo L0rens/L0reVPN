@@ -1,0 +1,60 @@
+package io.lorevpn
+
+import org.json.JSONObject
+import java.time.Instant
+import java.time.OffsetDateTime
+
+internal enum class Stage {
+    Disconnected, Connecting, Connected, Disconnecting, Reconnecting, Error,
+    SubscriptionExpired, ServerUnavailable, AuthenticationRequired,
+}
+
+internal data class Node(
+    val id: String, val name: String, val country: String, val city: String,
+    val status: String, val ping: Int?, val load: Int?,
+) {
+    companion object {
+        fun from(json: JSONObject) = Node(json.getString("id"), json.getString("name"),
+            json.getString("country"), json.getString("city"), json.getString("status"),
+            json.optInt("ping_ms", -1).takeIf { it >= 0 }, json.optInt("load_percent", -1).takeIf { it >= 0 })
+    }
+}
+
+internal data class Device(val id: String, val name: String, val revoked: Boolean)
+
+internal data class VpnState(
+    val loading: Boolean = true,
+    val email: String? = null,
+    val vip: String = "pending",
+    val vipExpiry: String? = null,
+    val nodes: List<Node> = emptyList(),
+    val devices: List<Device> = emptyList(),
+    val selected: String? = null,
+    val stage: Stage = Stage.AuthenticationRequired,
+    val connectedAt: Instant? = null,
+    val error: String? = null,
+    val notice: String? = null,
+)
+
+internal data class Lease(val server: String, val device: String, val endpoint: String, val serverKey: String,
+                          val expiry: Instant, val addresses: String, val dns: String, val routes: String, val keepalive: Int) {
+    companion object {
+        fun from(json: JSONObject): Lease {
+            fun strings(name: String): String {
+                val list = json.getJSONArray(name)
+                return (0 until list.length()).joinToString(", ") { list.getString(it) }
+            }
+            return Lease(json.getString("server_id"), json.getString("device_id"), json.getString("endpoint"),
+                json.getString("server_public_key"), OffsetDateTime.parse(json.getString("lease_expires_at")).toInstant(),
+                strings("addresses"), strings("dns"), strings("allowed_ips"), json.getInt("keepalive_seconds"))
+        }
+    }
+}
+
+internal const val MAX_ATTEMPTS = 3
+
+internal fun heartbeatRequiresReconnect(old: Lease, endpoint: String, key: String) =
+    old.endpoint != endpoint || old.serverKey != key
+
+internal fun accessStage(subscription: String): Stage =
+    if (subscription == "active") Stage.Disconnected else Stage.SubscriptionExpired

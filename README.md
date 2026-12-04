@@ -98,3 +98,10 @@ bash -n vpn-server/setup-ubuntu.sh vpn-server/check.sh
 
 Изменены `vpn-server/`, `backend/app/peers.py`, `maintenance.py`,
 `docker-compose.production.yml` и `infra/caddy/Caddyfile.prod`.
+
+## Этап 6. Android
+
+Клиент использует Jetpack Compose, Android Keystore и официальный
+WireGuard GoBackend. Команды сборки APK, запуска тестов и задания URL
+указаны в [android-client/README.md](android-client/README.md).
+Изменённые файлы этапа расположены в `android-client/`.

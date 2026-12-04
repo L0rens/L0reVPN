@@ -1,0 +1,48 @@
+package io.lorevpn
+
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import org.json.JSONArray
+import org.junit.Assert.*
+import org.junit.Test
+
+class ApiTest {
+    @Test fun loginListAndRotateUseTheSameTlsOrigin() {
+        val cert = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").build()
+        val serverCertificates = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientCertificates = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        MockWebServer().use { server ->
+            server.useHttps(serverCertificates.sslSocketFactory(), false)
+            server.start()
+            val records = mutableMapOf<String, String?>()
+            val store = object : CredentialStore {
+                override fun read(name: String) = records[name]
+                override fun write(name: String, value: String?) { records[name] = value }
+            }
+            val client = OkHttpClient.Builder()
+                .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager).build()
+            val api = Api(store, server.url("/api/"), client)
+            server.enqueue(MockResponse().setBody("""{"access_token":"first","refresh_token":"refresh-one"}"""))
+            api.login("member@vpn.test", "development-only-password")
+            assertEquals("/api/auth/login", server.takeRequest().path)
+            assertEquals(listOf("refresh-one"), records.values.toList())
+
+            server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"authentication_required"}"""))
+            server.enqueue(MockResponse().setBody("""{"access_token":"second","refresh_token":"refresh-two"}"""))
+            server.enqueue(MockResponse().setBody("""[
+                {"id":"lt", "name":"Test", "country":"LT", "city":"Vilnius", "status":"online", "ping_ms":9,"load_percent":14}
+            ]"""))
+            val result = api.authorized("servers") as JSONArray
+            assertEquals("LT", Node.from(result.getJSONObject(0)).country)
+            assertEquals("Bearer first", server.takeRequest().getHeader("Authorization"))
+            val refresh = server.takeRequest()
+            assertEquals("/api/auth/refresh", refresh.path)
+            assertTrue(refresh.body.readUtf8().contains("refresh-one"))
+            assertEquals("Bearer second", server.takeRequest().getHeader("Authorization"))
+            assertEquals(listOf("refresh-two"), records.values.toList())
+        }
+    }
+}
