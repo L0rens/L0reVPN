@@ -1,0 +1,16 @@
+:3000 {
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+	handle /healthz {
+		reverse_proxy backend:8000
+	}
+	handle_path /api/* {
+		reverse_proxy backend:8000
+	}
+	handle {
+		reverse_proxy admin:80
+	}
+}

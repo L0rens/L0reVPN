@@ -1,0 +1,69 @@
+name: vipvpn
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  backend:
+    build: ./backend
+    environment:
+      APP_ENV: ${APP_ENV:?Set APP_ENV}
+      APP_SECRET: ${APP_SECRET:?Set APP_SECRET}
+      APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:?Set POSTGRES_DB}
+      VPN_AGENT_URL: http://mock-vpn:9090
+      VPN_AGENT_SECRET: ${MOCK_AGENT_SECRET:?Set MOCK_AGENT_SECRET}
+    depends_on:
+      db:
+        condition: service_healthy
+      mock-vpn:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  admin:
+    build: ./admin-panel
+    restart: unless-stopped
+  proxy:
+    image: caddy:2-alpine
+    environment:
+      NO_PROXY: backend,admin,localhost,127.0.0.1
+      no_proxy: backend,admin,localhost,127.0.0.1
+    ports:
+      - "${PUBLISH_ADDRESS:-127.0.0.1}:${PUBLISH_PORT:-3000}:3000"
+    volumes:
+      - ./infra/caddy/Caddyfile.dev:/etc/caddy/Caddyfile:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+      admin:
+        condition: service_started
+    restart: unless-stopped
+  mock-vpn:
+    build: ./vpn-server/mock
+    environment:
+      VPN_AGENT_SECRET: ${MOCK_AGENT_SECRET:?Set MOCK_AGENT_SECRET}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9090/healthz',timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+volumes:
+  db_data:
