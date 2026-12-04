@@ -5,6 +5,8 @@
 На одной VDS в Литве API, PostgreSQL и узел WireGuard можно разместить на
 одной машине. Клиенты будут получать адреса серверов через API.
 
+[Тестовые сборки Android, Windows и Linux](https://github.com/L0rens/L0reVPN/tree/downloads/v0.1.0-preview)
+
 ## Этап 1. Локальный стенд
 
 Нужны Docker Engine и Docker Compose v2. Конфигурация `.env.development`
