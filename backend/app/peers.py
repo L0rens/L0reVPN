@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from .db import connect
 
 SERVER_FIELDS = """id, name, country, city, hostname, host(current_ip) AS current_ip,
-    wireguard_port, public_key, status, load_percent, ping_ms, is_active, last_health_check_at, disk_percent, memory_percent"""
+    wireguard_port, public_key, protocol, status, load_percent, ping_ms, is_active, last_health_check_at, disk_percent, memory_percent"""
 DEVICE_FIELDS = """id, device_name, platform, platform_version, app_version, public_key,
     peer_identifier, host(last_ip) AS last_ip, last_seen_at, revoked_at, created_at, updated_at"""
 LEASE = timedelta(seconds=90)

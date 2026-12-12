@@ -11,13 +11,13 @@ internal enum class Stage {
 
 internal data class Node(
     val id: String, val name: String, val country: String, val city: String,
-    val status: String, val ping: Int?, val load: Int?, val connectedUsers: Int? = null,
+    val status: String, val ping: Int?, val load: Int?, val connectedUsers: Int? = null, val protocol: String = "wireguard",
 ) {
     companion object {
         fun from(json: JSONObject) = Node(json.getString("id"), json.getString("name"),
             json.getString("country"), json.getString("city"), json.getString("status"),
             json.optInt("ping_ms", -1).takeIf { it >= 0 }, json.optInt("load_percent", -1).takeIf { it >= 0 },
-            json.optInt("connected_users", -1).takeIf { it >= 0 })
+            json.optInt("connected_users", -1).takeIf { it >= 0 }, json.optString("protocol", "wireguard"))
     }
 }
 
@@ -37,7 +37,8 @@ internal data class VpnState(
 )
 
 internal data class Lease(val server: String, val device: String, val endpoint: String, val serverKey: String,
-                          val expiry: Instant, val addresses: String, val dns: String, val routes: String, val keepalive: Int) {
+                          val expiry: Instant, val addresses: String, val dns: String, val routes: String, val keepalive: Int,
+                          val amnezia: JSONObject? = null) {
     companion object {
         fun from(json: JSONObject): Lease {
             fun strings(name: String): String {
@@ -46,7 +47,7 @@ internal data class Lease(val server: String, val device: String, val endpoint: 
             }
             return Lease(json.getString("server_id"), json.getString("device_id"), json.getString("endpoint"),
                 json.getString("server_public_key"), OffsetDateTime.parse(json.getString("lease_expires_at")).toInstant(),
-                strings("addresses"), strings("dns"), strings("allowed_ips"), json.getInt("keepalive_seconds"))
+                strings("addresses"), strings("dns"), strings("allowed_ips"), json.getInt("keepalive_seconds"), json.optJSONObject("amnezia"))
         }
     }
 }

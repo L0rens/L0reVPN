@@ -260,7 +260,7 @@ private fun Feedback(state: VpnState) {
 }
 
 private fun nodeDetails(node: Node): String =
-    "${node.city}, ${node.country} · ${node.ping?.let { "$it мс" } ?: "—"}\n" +
+    "${node.city}, ${node.country} · ${if (node.protocol == "amneziawg") "AmneziaWG" else "WireGuard"} · ${node.ping?.let { "$it мс" } ?: "—"}\n" +
         "Нагрузка: ${node.load?.let { "$it%" } ?: "—"} · Пользователи: ${node.connectedUsers ?: "—"}"
 
 @Composable

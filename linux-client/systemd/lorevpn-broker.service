@@ -1,15 +1,15 @@
 [Unit]
-Description=L0reVPN desktop WireGuard broker
+Description=L0reVPN desktop VPN broker
 After=network.target
 
 [Service]
 Type=simple
 User=root
 Group=lorevpn
-RuntimeDirectory=lorevpn
+RuntimeDirectory=lorevpn amneziawg
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=yes
-Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PATH=/opt/lorevpn/awg:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=LOREVPN_DRIVER=auto
 EnvironmentFile=-/etc/lorevpn/broker.env
 UMask=0077

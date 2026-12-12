@@ -1,8 +1,9 @@
 # L0reVPN для Windows
 
-Целевая среда — Windows 10/11 x64 и официальный WireGuard для Windows.
-Клиент использует .NET 8 и Avalonia. Системная служба запускает
-официальную команду WireGuard `/installtunnelservice`. Она проверяет
+Целевая среда — Windows 10/11 x64. AmneziaWG использует файлы из
+`publish/service/awg-runtime`. Для узлов WireGuard нужен официальный
+WireGuard для Windows. Клиент использует .NET 8 и Avalonia.
+Системная служба проверяет
 схему конфигурации, шифрует её DPAPI от имени LocalSystem и отзывает
 интерфейс по окончании аренды. Пользователь работает в GUI под своим
 обычным аккаунтом. Локальный именованный канал принимает запросы от
@@ -17,6 +18,12 @@ dotnet publish App/LoreVpn.App.csproj -c Release -r win-x64 --self-contained tru
 dotnet publish Service/LoreVpn.Service.csproj -c Release -r win-x64 --self-contained true -o publish/service
 ```
 
+Для AmneziaWG соберите вложенную службу в Bash на Linux или WSL.
+
+```bash
+bash awg/build-runtime.sh publish/service/awg-runtime
+```
+
 При желании добавьте к первой команде publish
 `-p:VpnApiUrl=https://<имя-api>/api`. При сборке без параметра адрес
 вводится один раз в форме входа. Приложение получает список узлов и
@@ -24,7 +31,7 @@ dotnet publish Service/LoreVpn.Service.csproj -c Release -r win-x64 --self-conta
 
 ## Установка
 
-1. Установите официальный WireGuard для Windows.
+1. Проверьте, что в сборке есть `publish/service/awg-runtime` для AmneziaWG.
 2. Запустите обычный PowerShell под аккаунтом будущего пользователя
    и получите SID командой `[Security.Principal.WindowsIdentity]::GetCurrent().User.Value`.
 3. Из повышенного PowerShell выполните установку с этим SID.

@@ -20,14 +20,42 @@ const maxFrame = 8192
 
 var hostPattern = regexp.MustCompile("^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
 
+type amneziaProfile struct {
+	Jc   int
+	Jmin int
+	Jmax int
+	S1   int
+	S2   int
+	H1   uint32
+	H2   uint32
+	H3   uint32
+	H4   uint32
+}
+
+func (p amneziaProfile) valid() bool {
+	if p.Jc < 1 || p.Jc > 16 || p.Jmin < 0 || p.Jmax < p.Jmin || p.Jmax > 256 ||
+		p.S1 < 0 || p.S1 > 64 || p.S2 < 0 || p.S2 > 64 {
+		return false
+	}
+	seen := map[uint32]bool{}
+	for _, header := range []uint32{p.H1, p.H2, p.H3, p.H4} {
+		if header < 5 || seen[header] {
+			return false
+		}
+		seen[header] = true
+	}
+	return true
+}
+
 type lease struct {
-	Endpoint     string    `json:"endpoint"`
-	ServerKey    string    `json:"server_public_key"`
-	Addresses    []string  `json:"addresses"`
-	AllowedIPs   []string  `json:"allowed_ips"`
-	DNS          []string  `json:"dns"`
-	Keepalive    int       `json:"keepalive_seconds"`
-	LeaseExpires time.Time `json:"lease_expires_at"`
+	Endpoint     string          `json:"endpoint"`
+	ServerKey    string          `json:"server_public_key"`
+	Addresses    []string        `json:"addresses"`
+	AllowedIPs   []string        `json:"allowed_ips"`
+	DNS          []string        `json:"dns"`
+	Keepalive    int             `json:"keepalive_seconds"`
+	LeaseExpires time.Time       `json:"lease_expires_at"`
+	Amnezia      *amneziaProfile `json:"amnezia"`
 }
 
 type request struct {
@@ -78,6 +106,9 @@ func validateTunnel(spec *lease, key string, now time.Time) error {
 		!slices.Equal(spec.AllowedIPs, []string{"0.0.0.0/0", "::/0"}) || spec.Keepalive != 25 || len(spec.DNS) != 1 {
 		return errors.New("invalid tunnel parameters")
 	}
+	if spec.Amnezia != nil && !spec.Amnezia.valid() {
+		return errors.New("invalid AmneziaWG profile")
+	}
 	dns, err := netip.ParseAddr(spec.DNS[0])
 	if err != nil || !dns.Is4() {
 		return errors.New("invalid DNS address")
@@ -89,6 +120,10 @@ func renderConfig(spec *lease, key string, includeDNS bool) string {
 	dns := ""
 	if includeDNS {
 		dns = fmt.Sprintf("DNS = %s\n", spec.DNS[0])
+	}
+	if spec.Amnezia != nil {
+		p := spec.Amnezia
+		dns += fmt.Sprintf("Jc = %d\nJmin = %d\nJmax = %d\nS1 = %d\nS2 = %d\nH1 = %d\nH2 = %d\nH3 = %d\nH4 = %d\n", p.Jc, p.Jmin, p.Jmax, p.S1, p.S2, p.H1, p.H2, p.H3, p.H4)
 	}
 	return fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = %s\n%s\n[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = %s\nPersistentKeepalive = 25\n",
 		key, strings.Join(spec.Addresses, ", "), dns, spec.ServerKey, spec.Endpoint, strings.Join(spec.AllowedIPs, ", "))

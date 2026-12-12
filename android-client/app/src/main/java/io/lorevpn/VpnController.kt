@@ -4,13 +4,6 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import com.wireguard.android.backend.GoBackend
-import com.wireguard.android.backend.Tunnel
-import com.wireguard.config.Config
-import com.wireguard.config.Interface
-import com.wireguard.config.Peer
-import com.wireguard.crypto.Key
-import com.wireguard.crypto.KeyPair
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +17,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.amnezia.awg.backend.GoBackend
+import org.amnezia.awg.backend.Tunnel
+import org.amnezia.awg.backend.TunnelActionHandler
+import org.amnezia.awg.config.Config
+import org.amnezia.awg.config.Interface
+import org.amnezia.awg.config.Peer
+import org.amnezia.awg.crypto.Key
+import org.amnezia.awg.crypto.KeyPair
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -38,7 +39,14 @@ internal class VpnController(private val app: Application) {
     private val exclusive = Mutex()
     private val vault = Vault(app)
     private val preferences = app.getSharedPreferences("service", Context.MODE_PRIVATE)
-    private val backend by lazy { GoBackend(app) }
+    private val backend by lazy {
+        GoBackend(app, object : TunnelActionHandler {
+            override fun runPreUp(commands: Collection<String>) = Unit
+            override fun runPostUp(commands: Collection<String>) = Unit
+            override fun runPreDown(commands: Collection<String>) = Unit
+            override fun runPostDown(commands: Collection<String>) = Unit
+        })
+    }
     private val stateFlow = MutableStateFlow(VpnState())
     val state = stateFlow.asStateFlow()
     val address: String get() = BuildConfig.API_URL.ifBlank { preferences.getString("origin", "").orEmpty() }
@@ -211,7 +219,19 @@ internal class VpnController(private val app: Application) {
         active = lease
         emitEvent(lease, "connect_started")
         val config = Config.Builder()
-            .setInterface(Interface.Builder().setKeyPair(pair).parseAddresses(lease.addresses).parseDnsServers(lease.dns).build())
+            .setInterface(Interface.Builder().setKeyPair(pair).parseAddresses(lease.addresses).parseDnsServers(lease.dns).apply {
+                lease.amnezia?.let { profile ->
+                    setJunkPacketCount(profile.getInt("jc"))
+                    setJunkPacketMinSize(profile.getInt("jmin"))
+                    setJunkPacketMaxSize(profile.getInt("jmax"))
+                    setInitPacketJunkSize(profile.getInt("s1"))
+                    setResponsePacketJunkSize(profile.getInt("s2"))
+                    setInitPacketMagicHeader(profile.getLong("h1"))
+                    setResponsePacketMagicHeader(profile.getLong("h2"))
+                    setUnderloadPacketMagicHeader(profile.getLong("h3"))
+                    setTransportPacketMagicHeader(profile.getLong("h4"))
+                }
+            }.build())
             .addPeer(Peer.Builder().parseEndpoint(lease.endpoint).parsePublicKey(lease.serverKey)
                 .parseAllowedIPs(lease.routes).setPersistentKeepalive(lease.keepalive).build())
             .build()

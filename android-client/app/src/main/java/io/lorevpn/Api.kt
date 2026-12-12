@@ -86,6 +86,7 @@ internal class Api(
         val request = Request.Builder().url(url)
             .method(method, body?.toString()?.toRequestBody(json) ?: if (method == "POST") "{}".toRequestBody(json) else null)
             .header("Accept", "application/json")
+            .header("X-VPN-Amneziawg", "1")
         if (accessToken != null) request.header("Authorization", "Bearer $accessToken")
         if (clientSession != null) request.header("X-Client-Session", clientSession)
         client.newCall(request.build()).execute().use { response ->

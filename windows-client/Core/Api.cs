@@ -117,6 +117,7 @@ public sealed class VpnApi(Uri origin, ISecretStore secrets, HttpClient http)
         string? bearer = null, string? oneTime = null)
     {
         using var request = new HttpRequestMessage(method, new Uri(Origin, path));
+        request.Headers.Add("X-VPN-Amneziawg", "1");
         if (payload is not null) request.Content = JsonContent.Create(payload, options: WireContract.Json);
         if (bearer is not null) request.Headers.Authorization = new("Bearer", bearer);
         if (oneTime is not null) request.Headers.Add("X-Client-Session", oneTime);

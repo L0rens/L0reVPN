@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
+from app.awg_profile import parameters
 from app.cli import seed
 from app.db import connect
 from app.main import app
@@ -52,6 +53,25 @@ class VPN(unittest.TestCase):
             "device_name": "Test Linux", "platform": "linux",
             "public_key": base64.b64encode(os.urandom(32)).decode(),
         }, headers=self.expired, status=403)
+
+    def test_amneziawg_catalog_and_lease_require_client_capability(self):
+        server = self.call("GET", "/servers")[0]
+        device = self.new_device()["id"]
+        with connect() as db:
+            db.execute("UPDATE vpn_servers SET protocol = 'amneziawg' WHERE id = %s", (server["id"],))
+        try:
+            self.assertNotIn(server["id"], {row["id"] for row in self.call("GET", "/servers")})
+            supported = {**self.vip, "X-VPN-Amneziawg": "1"}
+            catalog = {row["id"]: row for row in self.call("GET", "/servers", headers=supported)}
+            self.assertEqual(catalog[server["id"]]["protocol"], "amneziawg")
+            failure = self.provision(device, server["id"], status=409)
+            self.assertEqual(failure["detail"], "client_update_required")
+            entry = self.call("POST", f"/devices/{device}/provision", {"server_id": server["id"]}, headers=supported)
+            self.assertEqual(self.redeem(entry)["amnezia"], parameters(server["public_key"]))
+        finally:
+            self.call("DELETE", f"/me/devices/{device}", status=204)
+            with connect() as db:
+                db.execute("UPDATE vpn_servers SET protocol = 'wireguard' WHERE id = %s", (server["id"],))
 
     def test_catalog_counts_established_accounts_once_per_server(self):
         server = next(row for row in self.call("GET", "/servers") if row["country"] == "LT")

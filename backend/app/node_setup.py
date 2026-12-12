@@ -1,4 +1,4 @@
-"""Enroll WireGuard nodes using verified SSH credentials from the bot."""
+"""Enroll VPN nodes using verified SSH credentials from the bot."""
 import base64
 import hashlib
 import hmac
@@ -34,6 +34,7 @@ class Enrollment:
 
 
 QUESTIONS = (
+    "Выбери протокол. Отправь 1 для AmneziaWG или 2 для WireGuard.",
     "Публичный IPv4 сервера, например 31.56.177.110.",
     "SSH-логин (root или пользователь с беспарольным sudo).",
     "Отпечаток SSH ED25519 из панели хостинга или из команды ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. Пришли значение SHA256:…",
@@ -43,24 +44,32 @@ QUESTIONS = (
 )
 
 
+PASSWORD_STEP = 4
+
+
 def parse_answer(step, value):
-    if step == 3:
+    if step == PASSWORD_STEP:
         if not value or len(value) > 1024 or any(c in value for c in '\x00\r\n'):
             raise ValueError
         return value
     value = value.strip()
     if step == 0:
+        protocol = {'amneziawg': 'amneziawg', 'wireguard': 'wireguard', '1': 'amneziawg', '2': 'wireguard'}.get(value.lower())
+        if protocol is None:
+            raise ValueError
+        return protocol
+    if step == 1:
         address = ipaddress.IPv4Address(value)
         if not address.is_global or address.is_multicast:
             raise ValueError
         return str(address)
-    if step == 1 and not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', value):
+    if step == 2 and not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', value):
         raise ValueError
-    if step == 2 and not re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', value):
+    if step == 3 and not re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', value):
         raise ValueError
-    if step == 4 and (not 1 <= len(value) <= 100 or not value.isprintable()):
+    if step == 5 and (not 1 <= len(value) <= 100 or not value.isprintable()):
         raise ValueError
-    if step == 5:
+    if step == 6:
         country, _, city = value.partition(' ')
         if not re.fullmatch(r'[A-Z]{2}', country.upper()) or not 1 <= len(city.strip()) <= 100 or not city.isprintable():
             raise ValueError
@@ -98,7 +107,7 @@ class EnrollmentFlow:
             return None
         draft = self.drafts[user_id]
         step = len(draft.values)
-        if step == 3:
+        if step == PASSWORD_STEP:
             try:
                 self.telegram.delete(user_id, message['message_id'])
             except Exception:
@@ -108,13 +117,13 @@ class EnrollmentFlow:
             draft.values.append(parse_answer(step, value))
         except ValueError:
             return 'Проверь формат. ' + QUESTIONS[step]
-        draft.expires = now + (300 if step >= 3 else 600)
+        draft.expires = now + (300 if step >= PASSWORD_STEP else 600)
         if len(draft.values) < len(QUESTIONS):
             return QUESTIONS[step + 1]
         del self.drafts[user_id]
         if not self.installer.start(user_id, draft.values, self.telegram):
             return 'Сейчас уже идёт установка узла. Запусти /addserver позже.'
-        return 'Устанавливаю WireGuard. Это может занять несколько минут.'
+        return 'Устанавливаю VPN-узел. Это может занять несколько минут.'
 
 
 def open_ssh(address, fingerprint, timeout):
@@ -132,13 +141,13 @@ def open_ssh(address, fingerprint, timeout):
         raise
 
 
-def remote_install(transport, archive, username, pool, relay_key):
+def remote_install(transport, archive, username, pool, relay_key, protocol):
     with transport.open_session(timeout=10) as channel:
-        channel.settimeout(10)
+        channel.settimeout(30)
         channel.exec_command('bash -se' if username == 'root' else 'sudo -n bash -se')
         encoded = base64.b64encode(archive).decode()
         install = Path(__file__).with_name('node_remote.sh').read_text(encoding='utf-8')
-        header = f'POOL={pool}\nRELAY_KEY={shlex.quote(relay_key)}\nNODE_ARCHIVE={encoded}\n'
+        header = f'POOL={pool}\nPROTOCOL={shlex.quote(protocol)}\nRELAY_KEY={shlex.quote(relay_key)}\nNODE_ARCHIVE={encoded}\n'
         channel.sendall((header + install).encode())
         channel.shutdown_write()
         deadline = time.monotonic() + 900
@@ -157,7 +166,7 @@ def remote_install(transport, archive, username, pool, relay_key):
             raise SetupFailure('Команда установки завершилась на VPS с ошибкой. Проверь Ubuntu, sudo и доступность apt.')
     result = re.search(rb'^LOREVPN_RESULT ([A-Za-z0-9+/]{43}=) ([a-f0-9]{64})$', output, re.MULTILINE)
     if not result:
-        raise SetupFailure('Установка не вернула ключ WireGuard и параметры агента.')
+        raise SetupFailure('Установка не вернула ключ VPN и параметры агента.')
     return tuple(value.decode() for value in result.groups())
 
 
@@ -284,8 +293,8 @@ class Provisioner:
             pass
 
     def install(self, fields):
-        address, username, fingerprint, password, name, location = fields
-        fields[3] = ''
+        protocol, address, username, fingerprint, password, name, location = fields
+        fields[PASSWORD_STEP] = ''
         country, city = location.split(' ', 1)
         hostname = address.replace('.', '-') + '.sslip.io'
         if socket.gethostbyname(hostname) != address:
@@ -294,15 +303,19 @@ class Provisioner:
             transport.auth_password(username, password, fallback=False)
             del password
             with self.admin_factory() as api:
-                server = self.reserve(api, address, hostname, name, country, city)
+                server = self.reserve(api, address, hostname, name, country, city, protocol)
                 node_id = str(UUID(server['id']))
                 path = f'/servers/{node_id}'
                 buffer = io.BytesIO()
                 with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
                     for entry in ('setup-ubuntu.sh', 'agent.py', 'systemd'):
                         archive.add(self.source / entry, arcname=entry)
+                    if protocol == 'amneziawg':
+                        for entry in ('install-awg-tools.sh', 'amneziawg-go'):
+                            archive.add(self.source / entry, arcname=entry)
+                        archive.add(Path(__file__).with_name('awg_profile.py'), arcname='awg_profile.py')
                 key = f'{self.key.get_name()} {self.key.get_base64()}'
-                public_key, secret = remote_install(transport, buffer.getvalue(), username, int(server['pool_index']), key)
+                public_key, secret = remote_install(transport, buffer.getvalue(), username, int(server['pool_index']), key, protocol)
                 node = {'address': address, 'fingerprint': fingerprint, 'secret': secret,
                         'socket': str(self.directory / f'node-{node_id}.sock')}
                 previous = self.nodes.get(public_key)
@@ -319,12 +332,12 @@ class Provisioner:
                 if api.call('POST', path + '/health-check')['status'] != 'online':
                     raise SetupFailure('Узел добавлен, но агент пока не вышел в сеть. Проверь /servers.')
 
-    def reserve(self, api, address, hostname, name, country, city):
+    def reserve(self, api, address, hostname, name, country, city, protocol):
         for offset in (0, 100, 200):
             page = api.call('GET', '/servers', params={'limit': 100, 'offset': offset})
             for server in page:
                 if server['current_ip'] == address:
-                    if (server['hostname'] != hostname or server['wireguard_port'] != 51820
+                    if (server['hostname'] != hostname or server['protocol'] != protocol or server['wireguard_port'] != 51820
                         or (server['is_active'] and server['public_key'] not in self.nodes)):
                         raise SetupFailure('Этот IP уже используется в каталоге. Проверь /servers.')
                     return server
@@ -333,5 +346,5 @@ class Provisioner:
         return api.call('POST', '/servers', data={
             'name': name, 'country': country, 'city': city, 'hostname': hostname, 'current_ip': address,
             'wireguard_port': 51820, 'public_key': base64.b64encode(os.urandom(32)).decode(),
-            'status': 'disabled', 'is_active': False,
+            'status': 'disabled', 'is_active': False, 'protocol': protocol,
         })

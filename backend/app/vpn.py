@@ -8,6 +8,7 @@ from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pydantic import Field, field_validator
 
 from .auth import Input
+from .awg_profile import parameters
 from .db import connect
 from .peers import (
     DEVICE_FIELDS, LEASE, SERVER_FIELDS, SESSION_SECONDS, endpoint, event, find_device, revoke,
@@ -74,12 +75,14 @@ def public_server(db, server_id):
 
 
 @router.get("/servers")
-def list_servers(user: CurrentUser):
+def list_servers(user: CurrentUser, x_vpn_amneziawg: Annotated[str | None, Header()] = None):
     with connect() as db:
         require_vip(db, user["id"])
         return db.execute(
             f"""SELECT {CATALOG_FIELDS} FROM vpn_servers
-                WHERE is_active AND deleted_at IS NULL AND status <> 'disabled' ORDER BY country, city, name"""
+                WHERE is_active AND deleted_at IS NULL AND status <> 'disabled'
+                  AND (protocol = 'wireguard' OR %s) ORDER BY country, city, name""",
+            (x_vpn_amneziawg == '1',)
         ).fetchall()
 
 
@@ -170,7 +173,8 @@ def address_pair(db, server):
 
 
 @router.post("/devices/{device_id}/provision")
-def provision(device_id: UUID, data: Provision, user: CurrentUser, response: Response):
+def provision(device_id: UUID, data: Provision, user: CurrentUser, response: Response,
+              x_vpn_amneziawg: Annotated[str | None, Header()] = None):
     rate_limit("provision", str(user["id"]), 20)
     token = secrets.token_urlsafe(48)
     with connect() as db:
@@ -178,7 +182,7 @@ def provision(device_id: UUID, data: Provision, user: CurrentUser, response: Res
         vip = require_vip(db, user["id"])
         device = find_device(db, user["id"], device_id, lock=True)
         server = db.execute(
-            """SELECT id, pool_index, status FROM vpn_servers
+            """SELECT id, pool_index, status, protocol FROM vpn_servers
                WHERE id = %s AND is_active AND deleted_at IS NULL FOR UPDATE""",
             (data.server_id,),
         ).fetchone()
@@ -186,6 +190,8 @@ def provision(device_id: UUID, data: Provision, user: CurrentUser, response: Res
             raise HTTPException(404, "server_not_found")
         if server["status"] != "online":
             raise HTTPException(503, "server_unavailable")
+        if server["protocol"] == "amneziawg" and x_vpn_amneziawg != "1":
+            raise HTTPException(409, "client_update_required")
         affected = revoke(db, "d.id = %s AND p.server_id <> %s", (device_id, data.server_id))
         existing = db.execute(
             """SELECT id, status, blocked_at FROM server_peers WHERE device_id = %s AND server_id = %s""",
@@ -260,6 +266,7 @@ def client_session(
     return {
         "server_id": peer["server_id"], "device_id": entry["device_id"],
         "endpoint": endpoint(server), "server_public_key": server["public_key"],
+        "amnezia": parameters(server["public_key"]) if server["protocol"] == "amneziawg" else None,
         "addresses": [peer["ipv4"] + "/32", peer["ipv6"] + "/128"],
         "allowed_ips": ["0.0.0.0/0", "::/0"], "dns": [f"10.{peer['pool_index']}.0.1"],
         "keepalive_seconds": 25, "lease_expires_at": peer["lease_expires_at"],

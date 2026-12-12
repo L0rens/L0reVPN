@@ -363,7 +363,8 @@ internal sealed class MainWindow : Window
         var details = new StackPanel { Spacing = 4 };
         details.Children.Add(Label(node.Name, 15, TextColor, true));
         var ping = node.PingMs is { } latency ? $" · {latency} мс" : "";
-        details.Children.Add(Label($"{node.City}, {node.Country}{ping}", 12, Muted));
+        var protocol = node.Protocol == "amneziawg" ? "AmneziaWG" : "WireGuard";
+        details.Children.Add(Label($"{node.City}, {node.Country} · {protocol}{ping}", 12, Muted));
         if (online)
         {
             var load = node.LoadPercent is { } percent ? $"{percent}%" : "—";

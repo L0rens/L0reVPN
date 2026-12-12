@@ -12,9 +12,16 @@ $install = Join-Path $env:ProgramFiles 'L0reVPN'
 $state = Join-Path $env:ProgramData 'L0reVPN'
 $wireGuard = Join-Path $env:ProgramFiles 'WireGuard'
 
-foreach ($file in @((Join-Path $wireGuard 'wireguard.exe'), (Join-Path $wireGuard 'wg.exe'),
-    (Join-Path $AppSource 'LoreVpn.exe'), (Join-Path $ServiceSource 'LoreVpn.Service.exe'))) {
+foreach ($file in @((Join-Path $AppSource 'LoreVpn.exe'), (Join-Path $ServiceSource 'LoreVpn.Service.exe'))) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required file not found: $file" }
+}
+$awgRuntime = Join-Path $ServiceSource 'awg-runtime'
+$missingAwgFiles = @('lorevpn-awg-service.exe', 'wintun.dll', 'awg.exe' |
+    Where-Object { -not (Test-Path -LiteralPath (Join-Path $awgRuntime $_) -PathType Leaf) })
+if ($missingAwgFiles.Count -gt 0 -and
+    (-not (Test-Path -LiteralPath (Join-Path $wireGuard 'wireguard.exe') -PathType Leaf) -or
+     -not (Test-Path -LiteralPath (Join-Path $wireGuard 'wg.exe') -PathType Leaf))) {
+    throw 'Install the complete AmneziaWG runtime or official WireGuard.'
 }
 
 foreach ($path in @($install, $state, (Join-Path $install 'App'), (Join-Path $install 'Service'))) {

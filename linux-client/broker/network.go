@@ -49,9 +49,17 @@ func (n network) paths() (string, string) {
 }
 
 func (n network) up(ctx context.Context, spec *lease, key string) error {
-	mode, err := n.choose(ctx)
-	if err != nil {
-		return err
+	mode := "amneziawg"
+	quick, tool := "awg-quick", "awg"
+	var err error
+	if spec.Amnezia == nil {
+		mode, err = n.choose(ctx)
+		if err != nil {
+			return err
+		}
+		quick, tool = "wg-quick", "wg"
+	} else if _, err := n.run(ctx, "resolvectl", "status"); err != nil {
+		return errors.New("AmneziaWG requires systemd-resolved")
 	}
 	if err = n.down(ctx); err != nil {
 		return err
@@ -65,8 +73,8 @@ func (n network) up(ctx context.Context, spec *lease, key string) error {
 		return err
 	}
 
-	if mode == "resolved" {
-		if _, err = n.run(ctx, "wg-quick", "up", config); err != nil {
+	if mode == "resolved" || mode == "amneziawg" {
+		if _, err = n.run(ctx, quick, "up", config); err != nil {
 			return err
 		}
 		for _, arguments := range [][]string{
@@ -91,13 +99,13 @@ func (n network) up(ctx context.Context, spec *lease, key string) error {
 			}
 		}
 	}
-	return n.waitHandshake(ctx, spec.ServerKey)
+	return n.waitHandshake(ctx, spec.ServerKey, tool)
 }
 
-func (n network) waitHandshake(ctx context.Context, key string) error {
+func (n network) waitHandshake(ctx context.Context, key, tool string) error {
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
-		output, err := n.run(ctx, "wg", "show", tunnelName, "latest-handshakes")
+		output, err := n.run(ctx, tool, "show", tunnelName, "latest-handshakes")
 		if err == nil {
 			for _, line := range strings.Split(output, "\n") {
 				fields := strings.Fields(line)
@@ -128,10 +136,14 @@ func (n network) down(ctx context.Context) error {
 		return err
 	}
 	switch string(mode) {
-	case "resolved":
+	case "resolved", "amneziawg":
+		quick, tool := "wg-quick", "wg"
+		if string(mode) == "amneziawg" {
+			quick, tool = "awg-quick", "awg"
+		}
 		_, _ = n.run(ctx, "resolvectl", "revert", tunnelName)
-		if _, err = n.run(ctx, "wg-quick", "down", config); err != nil {
-			output, check := n.run(ctx, "wg", "show", "interfaces")
+		if _, err = n.run(ctx, quick, "down", config); err != nil {
+			output, check := n.run(ctx, tool, "show", "interfaces")
 			if check != nil || containsName(output) {
 				return fmt.Errorf("WireGuard cleanup failed: %w", err)
 			}

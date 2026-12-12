@@ -166,7 +166,7 @@ def main():
     parser.add_argument("--interface", required=True)
     parser.add_argument("--pool-index", required=True, type=int, choices=range(1, 256), metavar="N")
     parser.add_argument("--socket", type=Path, default=Path("/run/vipvpn/agent.sock"))
-    parser.add_argument("--wg", default="/usr/bin/wg")
+    parser.add_argument("--wg", default=os.environ.get("VPN_CONTROL_PROGRAM", "/usr/bin/wg"))
     parser.add_argument("--clear", action="store_true")
     args = parser.parse_args()
     wg = WireGuard(args.interface, args.pool_index, args.wg)

@@ -8,11 +8,18 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends wiregu
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 printf '%s' "$NODE_ARCHIVE" | base64 -d | tar -xz -C "$work"
+case "$PROTOCOL" in
+    wireguard) tool=wg ;;
+    amneziawg) bash "$work/install-awg-tools.sh"; tool=awg ;;
+    *) exit 2 ;;
+esac
 if [ -f /etc/wireguard/l0revpn.conf ]; then
     grep -Fxq "VPN_POOL_INDEX=$POOL" /etc/vipvpn/agent.env
-    [ "$(wg show l0revpn listen-port)" = '51820' ]
+    installed=$(sed -n 's/^VPN_PROTOCOL=//p' /etc/vipvpn/agent.env)
+    [ "${installed:-wireguard}" = "$PROTOCOL" ]
+    [ "$("$tool" show l0revpn listen-port)" = '51820' ]
 else
-    bash "$work/setup-ubuntu.sh" "$POOL" 51820 "$uplink"
+    VPN_PROTOCOL="$PROTOCOL" bash "$work/setup-ubuntu.sh" "$POOL" 51820 "$uplink"
 fi
 if command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active$'; then
     ufw allow 51820/udp
@@ -35,4 +42,4 @@ chmod 600 "$file"
 for unit in wg-quick@l0revpn vipvpn-agent vipvpn-dns; do
     systemctl is-active --quiet "$unit"
 done
-printf 'LOREVPN_RESULT %s %s\n' "$(wg show l0revpn public-key)" "$(sed -n 's/^VPN_AGENT_SECRET=//p' /etc/vipvpn/agent.env)"
+printf 'LOREVPN_RESULT %s %s\n' "$("$tool" show l0revpn public-key)" "$(sed -n 's/^VPN_AGENT_SECRET=//p' /etc/vipvpn/agent.env)"

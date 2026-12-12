@@ -32,7 +32,8 @@ class EnrollmentTest(unittest.TestCase):
     def test_only_admins_can_open_enrollment_and_password_is_deleted(self):
         self.assertIsNone(self.reply('/addserver', actor=32))
         self.assertIsNone(self.reply('/addserver', chat_type='group'))
-        self.assertIn('IPv4', self.reply('/addserver')[1])
+        self.assertIn('AmneziaWG', self.reply('/addserver')[1])
+        self.assertIn('IPv4', self.reply('AmneziaWG')[1])
         self.assertIn('Проверь формат', self.reply('127.0.0.1')[1])
         for text in ('31.56.177.110', 'root', 'SHA256:' + 'A' * 43):
             self.reply(text)
@@ -44,13 +45,13 @@ class EnrollmentTest(unittest.TestCase):
         self.assertIn('Устанавливаю', result)
         self.assertNotIn(secret, result)
         self.installer.start.assert_called_once_with(31, [
-            '31.56.177.110', 'root', 'SHA256:' + 'A' * 43, secret, 'Test node', 'LT Vilnius',
+            'amneziawg', '31.56.177.110', 'root', 'SHA256:' + 'A' * 43, secret, 'Test node', 'LT Vilnius',
         ], self.telegram)
         self.assertFalse(self.flow.drafts)
 
     def test_turn_drops_credentials_if_telegram_cannot_delete_message(self):
         self.telegram.delete.side_effect = ValueError('failed')
-        for text in ('/addserver', '31.56.177.110', 'root', 'SHA256:' + 'A' * 43):
+        for text in ('/addserver', 'AmneziaWG', '31.56.177.110', 'root', 'SHA256:' + 'A' * 43):
             self.reply(text)
         self.assertIn('удали', self.reply('private password')[1].lower())
         self.assertFalse(self.flow.drafts)
@@ -60,15 +61,16 @@ class EnrollmentTest(unittest.TestCase):
         self.bot = BotCommands(Mock(), {31, 32}, ZoneInfo('UTC'), self.flow, node_owner=31)
         self.assertIn('только владелец', self.reply('/addserver', actor=32)[1])
         self.assertFalse(self.flow.drafts)
-        self.assertIn('IPv4', self.reply('/addserver')[1])
+        self.assertIn('AmneziaWG', self.reply('/addserver')[1])
+        self.assertIn('IPv4', self.reply('AmneziaWG')[1])
 
     def test_expired_input_is_removed_and_nonpublic_addresses_are_rejected(self):
-        self.flow.drafts[31] = Enrollment(0, ['31.56.177.110', 'root', 'fingerprint', 'secret'])
+        self.flow.drafts[31] = Enrollment(0, ['amneziawg', '31.56.177.110', 'root', 'fingerprint', 'secret'])
         self.flow.expire()
         self.assertFalse(self.flow.drafts)
         for address in ('10.0.0.1', '169.254.169.254', '127.0.0.1', '239.1.1.1', '::1'):
             with self.assertRaises(ValueError):
-                parse_answer(0, address)
+                parse_answer(1, address)
 
     @patch('app.node_setup.paramiko.Transport')
     @patch('app.node_setup.socket.create_connection')

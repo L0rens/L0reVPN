@@ -261,8 +261,9 @@ class BotCommands:
     @staticmethod
     def server_status(server):
         status = SERVER_STATUSES.get(server["status"], server["status"])
+        protocol = "AmneziaWG" if server.get("protocol") == "amneziawg" else "WireGuard"
         load = server["load_percent"]
-        return f"{server['name'][:100]} · {status}" + (f" · {load}% нагрузки" if load is not None else "")
+        return f"{server['name'][:100]} · {protocol} · {status}" + (f" · {load}% нагрузки" if load is not None else "")
 
     def server_command(self, command, identifier, user_id):
         if command == "/delserver":

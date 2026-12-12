@@ -4,6 +4,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.ServiceProcess;
 using System.Text;
 using LoreVpn.Core;
 using Microsoft.Extensions.Hosting;
@@ -20,13 +21,18 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WireGuard");
     private DateTimeOffset expiresAt;
     private bool installed;
+    private bool amneziaInstalled;
+    private const string AmneziaService = "AmneziaWGTunnel$l0revpn";
+    private string RuntimeDirectory => Path.Combine(AppContext.BaseDirectory, "awg-runtime");
+    private bool HasAmneziaRuntime => File.Exists(Path.Combine(RuntimeDirectory, "lorevpn-awg-service.exe")) &&
+        File.Exists(Path.Combine(RuntimeDirectory, "awg.exe")) && File.Exists(Path.Combine(RuntimeDirectory, "wintun.dll"));
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var owner = new SecurityIdentifier(File.ReadAllText(Path.Combine(stateDirectory, "owner.sid")).Trim());
-        if (!File.Exists(Path.Combine(executableDirectory, "wireguard.exe")) ||
-            !File.Exists(Path.Combine(executableDirectory, "wg.exe")))
-            throw new InvalidOperationException("Official WireGuard installation is required.");
+        if (!HasAmneziaRuntime && (!File.Exists(Path.Combine(executableDirectory, "wireguard.exe")) ||
+            !File.Exists(Path.Combine(executableDirectory, "wg.exe"))))
+            throw new InvalidOperationException("Install the AmneziaWG runtime or official WireGuard.");
         await RemoveTunnelAsync(stoppingToken);
         using var watchdogLifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var watchdog = WatchdogAsync(watchdogLifetime.Token);
@@ -124,15 +130,28 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
     }
 
     private string ConfigPath => Path.Combine(stateDirectory, WireContract.InterfaceName + ".conf.dpapi");
+    private string AmneziaConfigPath => Path.Combine(stateDirectory, WireContract.InterfaceName + ".awg.dpapi");
 
     private async Task CreateTunnelAsync(ClientLease lease, string key, CancellationToken ct)
     {
         var config = WireContract.Config(lease, key);
         await RemoveTunnelAsync(ct);
         expiresAt = lease.LeaseExpiresAt;
-        await File.WriteAllBytesAsync(ConfigPath, Protect(config), ct);
-        installed = true;
-        await RunAsync("wireguard.exe", ["/installtunnelservice", ConfigPath], ct);
+        if (lease.Amnezia is not null)
+        {
+            if (!HasAmneziaRuntime) throw new IOException("amneziawg_runtime_missing");
+            await File.WriteAllBytesAsync(AmneziaConfigPath, Protect(config), ct);
+            amneziaInstalled = installed = true;
+            var service = Path.Combine(RuntimeDirectory, "lorevpn-awg-service.exe");
+            await ServiceCommandAsync(["create", AmneziaService, "binPath=", "\"" + service + "\"", "start=", "demand"], ct);
+            await ServiceCommandAsync(["start", AmneziaService], ct);
+        }
+        else
+        {
+            await File.WriteAllBytesAsync(ConfigPath, Protect(config), ct);
+            installed = true;
+            await RunAsync("wireguard.exe", ["/installtunnelservice", ConfigPath], ct);
+        }
         var stopwatch = Stopwatch.StartNew();
         do
         {
@@ -147,7 +166,10 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
     {
         try
         {
-            var output = await RunAsync("wg.exe", ["show", WireContract.InterfaceName, "latest-handshakes"], ct);
+            var args = new[] { "show", WireContract.InterfaceName, "latest-handshakes" };
+            var output = amneziaInstalled
+                ? await RunExecutableAsync(Path.Combine(RuntimeDirectory, "awg.exe"), args, ct)
+                : await RunAsync("wg.exe", args, ct);
             return output.Split('\n').Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
                 .Any(parts => parts.Length == 2 && parts[0] == key && long.TryParse(parts[1], out var value) && value > 0);
         }
@@ -156,7 +178,33 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
 
     private async Task RemoveTunnelAsync(CancellationToken ct)
     {
-        var wasInstalled = installed;
+        var wasInstalled = installed && !amneziaInstalled;
+        if (amneziaInstalled || File.Exists(AmneziaConfigPath))
+        {
+            using var service = new ServiceController(AmneziaService);
+            ServiceControllerStatus? status;
+            try { status = service.Status; }
+            catch (InvalidOperationException failure) when (failure.InnerException is Win32Exception { NativeErrorCode: 1060 })
+            { status = null; }
+            if (status.HasValue)
+            {
+                if (status != ServiceControllerStatus.Stopped)
+                {
+                    if (status != ServiceControllerStatus.StopPending) service.Stop();
+                    try
+                    {
+                        await Task.Run(() => service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(6)), ct);
+                    }
+                    catch (System.ServiceProcess.TimeoutException failure)
+                    {
+                        throw new IOException("amneziawg_stop_timeout", failure);
+                    }
+                }
+                await ServiceCommandAsync(["delete", AmneziaService], ct);
+            }
+            File.Delete(AmneziaConfigPath);
+            amneziaInstalled = false;
+        }
         // A protected configuration can survive a crash before the service starts.
         if (wasInstalled || File.Exists(ConfigPath))
         {
@@ -176,9 +224,15 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
         return output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Contains(WireContract.InterfaceName);
     }
 
-    private async Task<string> RunAsync(string binary, string[] args, CancellationToken ct)
+    private Task<string> RunAsync(string binary, string[] args, CancellationToken ct) =>
+        RunExecutableAsync(Path.Combine(executableDirectory, binary), args, ct);
+
+    private static Task<string> ServiceCommandAsync(string[] args, CancellationToken ct) =>
+        RunExecutableAsync(Path.Combine(Environment.SystemDirectory, "sc.exe"), args, ct);
+
+    private static async Task<string> RunExecutableAsync(string executable, string[] args, CancellationToken ct)
     {
-        var start = new ProcessStartInfo(Path.Combine(executableDirectory, binary))
+        var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
         };

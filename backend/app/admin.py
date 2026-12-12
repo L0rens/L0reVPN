@@ -55,6 +55,7 @@ class Server(Input):
     public_key: Annotated[str, Field(min_length=44, max_length=44)]
     status: Literal["online", "offline", "maintenance", "disabled"] = "offline"
     is_active: bool = True
+    protocol: Literal["wireguard", "amneziawg"] = "wireguard"
 
     _key = field_validator("public_key")(wireguard_key)
 
@@ -305,9 +306,9 @@ def create_server(data: Server, admin: AdminUser):
         with connect() as db:
             row = db.execute(
                 f"""INSERT INTO vpn_servers (name, country, city, hostname, current_ip, wireguard_port,
-                       public_key, status, is_active)
+                       public_key, status, is_active, protocol)
                     VALUES (%(name)s, %(country)s, %(city)s, %(hostname)s, %(current_ip)s,
-                       %(wireguard_port)s, %(public_key)s, %(status)s, %(is_active)s)
+                       %(wireguard_port)s, %(public_key)s, %(status)s, %(is_active)s, %(protocol)s)
                     RETURNING {SERVER_FIELDS}, pool_index""",
                 data.values(),
             ).fetchone()
@@ -328,6 +329,8 @@ def edit_server(server_id: UUID, changes: dict, admin: AdminUser):
                 new = Server.model_validate({**values, **changes}).values()
             except ValidationError:
                 raise HTTPException(422, "invalid_input") from None
+            if new["protocol"] != previous["protocol"]:
+                raise HTTPException(422, "protocol_immutable")
             if new["public_key"] != previous["public_key"]:
                 revoke(db, "p.server_id = %s", (server_id,))
                 new["status"] = "offline" if new["is_active"] else "disabled"

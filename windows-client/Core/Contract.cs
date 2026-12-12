@@ -13,11 +13,24 @@ public sealed record VpnSubscription(string Status, DateTimeOffset? ExpiresAt)
     public bool Active => Status == "active";
 }
 public sealed record VpnNode(Guid Id, string Name, string Country, string City, string Status, int? PingMs,
-    int? LoadPercent, int? ConnectedUsers = null);
+    int? LoadPercent, int? ConnectedUsers = null, string Protocol = "wireguard");
 public sealed record ClientDevice(Guid Id, string DeviceName, DateTimeOffset? RevokedAt);
 public sealed record ClientLease(
     Guid ServerId, Guid DeviceId, string Endpoint, string ServerPublicKey,
-    string[] Addresses, string[] AllowedIps, string[] Dns, int KeepaliveSeconds, DateTimeOffset LeaseExpiresAt);
+    string[] Addresses, string[] AllowedIps, string[] Dns, int KeepaliveSeconds, DateTimeOffset LeaseExpiresAt,
+    AmneziaProfile? Amnezia = null);
+public sealed record AmneziaProfile(int Jc, int Jmin, int Jmax, int S1, int S2, long H1, long H2, long H3, long H4)
+{
+    public string Config()
+    {
+        long[] headers = [H1, H2, H3, H4];
+        if (Jc is < 1 or > 16 || Jmin < 0 || Jmax < Jmin || Jmax > 256 ||
+            S1 is < 0 or > 64 || S2 is < 0 or > 64 ||
+            headers.Any(header => header is < 5 or > uint.MaxValue) || headers.Distinct().Count() != 4)
+            throw new FormatException("invalid_amnezia_profile");
+        return FormattableString.Invariant($"Jc = {Jc}\nJmin = {Jmin}\nJmax = {Jmax}\nS1 = {S1}\nS2 = {S2}\nH1 = {H1}\nH2 = {H2}\nH3 = {H3}\nH4 = {H4}");
+    }
+}
 public sealed record Heartbeat(string Endpoint, string ServerPublicKey, DateTimeOffset LeaseExpiresAt)
 {
     public bool Changed(ClientLease lease) => Endpoint != lease.Endpoint || ServerPublicKey != lease.ServerPublicKey;
@@ -99,6 +112,7 @@ public static class WireContract
             PrivateKey = {privateKey}
             Address = {addr4}, {addr6}
             DNS = {dns}
+            {lease.Amnezia?.Config()}
 
             [Peer]
             PublicKey = {lease.ServerPublicKey}

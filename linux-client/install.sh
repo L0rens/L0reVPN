@@ -21,6 +21,10 @@ usermod -aG lorevpn "$1"
 install -d -m 0755 /usr/local/libexec /opt/lorevpn
 install -m 0755 "$root/publish/lorevpn-broker" /usr/local/libexec/lorevpn-broker
 install -m 0644 "$root/systemd/lorevpn-broker.service" /etc/systemd/system/
+if [[ -d "$root/publish/awg" ]]; then
+    install -d -m 0755 /opt/lorevpn/awg
+    install -m 0755 "$root/publish/awg/"{awg,awg-quick,amneziawg-go} /opt/lorevpn/awg/
+fi
 cp -r --preserve=mode "$root/publish/app/." /opt/lorevpn/
 ln -sfn /opt/lorevpn/LoreVpn /usr/local/bin/lorevpn
 systemctl daemon-reload

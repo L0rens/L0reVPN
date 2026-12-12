@@ -10,11 +10,17 @@ usage() {
 pool=$1
 port=$2
 uplink=$3
+protocol=${VPN_PROTOCOL:-wireguard}
+case "$protocol" in
+    wireguard) tool=wg; control=/usr/bin/wg; quick=/usr/bin/wg-quick ;;
+    amneziawg) tool=awg; control=/usr/local/bin/awg; quick=/usr/local/bin/awg-quick ;;
+    *) usage ;;
+esac
 [[ $pool =~ ^[1-9][0-9]{0,2}$ && $pool -le 255 ]] || usage
 [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || usage
 [[ $uplink =~ ^[A-Za-z0-9_.-]{1,15}$ && $uplink != l0revpn ]] || usage
 [[ $(id -u) == 0 ]] || { echo 'Run as root.' >&2; exit 1; }
-for utility in wg wg-quick nft dnsmasq openssl python3 systemctl; do
+for utility in "$tool" "$quick" nft dnsmasq openssl python3 systemctl; do
     command -v "$utility" >/dev/null || { printf 'Missing dependency: %s\n' "$utility" >&2; exit 1; }
 done
 ip link show "$uplink" >/dev/null
@@ -30,9 +36,10 @@ install -d -m 0700 /etc/wireguard /etc/vipvpn
 install -d -m 0755 /usr/local/lib/vipvpn /etc/systemd/system/wg-quick@l0revpn.service.d
 install -m 0644 "$script_dir/agent.py" /usr/local/lib/vipvpn/agent.py
 install -m 0644 "$script_dir"/systemd/*.service /etc/systemd/system/
-private_key=$(wg genkey)
-printf '%s\n' "$private_key" | wg pubkey > /etc/vipvpn/server-public.txt
+private_key=$("$tool" genkey)
+printf '%s\n' "$private_key" | "$tool" pubkey > /etc/vipvpn/server-public.txt
 printf 'VPN_POOL_INDEX=%s\nVPN_AGENT_SECRET=%s\n' "$pool" "$(openssl rand -hex 32)" > /etc/vipvpn/agent.env
+printf 'VPN_PROTOCOL=%s\nVPN_CONTROL_PROGRAM=%s\n' "$protocol" "$control" >> /etc/vipvpn/agent.env
 printf -v pool_hex '%x' "$pool"
 
 cat > /etc/wireguard/l0revpn.conf <<CONF
@@ -42,6 +49,18 @@ ListenPort = ${port}
 PrivateKey = ${private_key}
 CONF
 unset private_key
+if [[ $protocol == amneziawg ]]; then
+    python3 "$script_dir/awg_profile.py" < /etc/vipvpn/server-public.txt >> /etc/wireguard/l0revpn.conf
+    cat > /etc/systemd/system/wg-quick@l0revpn.service.d/amnezia.conf <<'CONF'
+[Service]
+Environment=WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go
+ExecStart=
+ExecStart=/usr/local/bin/awg-quick up /etc/wireguard/l0revpn.conf
+ExecStop=
+ExecStop=/usr/local/bin/awg-quick down /etc/wireguard/l0revpn.conf
+ExecReload=
+CONF
+fi
 cat > /etc/systemd/system/wg-quick@l0revpn.service.d/network.conf <<'CONF'
 [Unit]
 Requires=vipvpn-network.service
@@ -87,5 +106,5 @@ nft -c -f /etc/vipvpn/network.nft
 sysctl -p /etc/sysctl.d/86-vipvpn-forward.conf
 systemctl daemon-reload
 systemctl enable --now wg-quick@l0revpn.service vipvpn-agent.service vipvpn-dns.service
-wg show l0revpn public-key
+"$tool" show l0revpn public-key
 printf 'Agent socket group ID: %s\n' "$(getent group vipvpn-agent | cut -d: -f3)"
