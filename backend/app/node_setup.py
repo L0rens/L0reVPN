@@ -239,6 +239,24 @@ class Provisioner:
         self.relays[path] = relay
         threading.Thread(target=relay.serve_forever, daemon=True).start()
 
+    def save_nodes(self, nodes):
+        temp = self.registry_path.with_suffix('.tmp')
+        temp.write_text(json.dumps(nodes))
+        temp.chmod(0o600)
+        temp.replace(self.registry_path)
+        self.nodes = nodes
+
+    def forget(self, server_id):
+        path = str(self.directory / f'node-{UUID(server_id)}.sock')
+        updated = {key: value for key, value in self.nodes.items() if value['socket'] != path}
+        if len(updated) != len(self.nodes):
+            self.save_nodes(updated)
+            relay = self.relays.pop(path, None)
+            if relay:
+                relay.shutdown()
+                relay.server_close()
+            Path(path).unlink(missing_ok=True)
+
     def start(self, user_id, fields, telegram):
         if not self.busy.acquire(blocking=False):
             return False
@@ -295,11 +313,7 @@ class Provisioner:
                 updated = {key: value for key, value in self.nodes.items() if value['socket'] != node['socket']}
                 updated[public_key] = node
                 self.relay(node)
-                temp = self.registry_path.with_suffix('.tmp')
-                temp.write_text(json.dumps(updated))
-                temp.chmod(0o600)
-                temp.replace(self.registry_path)
-                self.nodes = updated
+                self.save_nodes(updated)
                 if not server['is_active']:
                     api.call('POST', path + '/enable')
                 if api.call('POST', path + '/health-check')['status'] != 'online':

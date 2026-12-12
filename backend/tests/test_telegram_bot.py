@@ -1,9 +1,11 @@
+import base64
 import os
 import tempfile
 import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -12,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from app.cli import seed
 from app.main import app
-from app.telegram_bot import HELP, MEMBER_START, AdminApi, BotCommands, TelegramApi, run
+from app.telegram_bot import HELP, MEMBER_START, AdminApi, AdminError, BotCommands, TelegramApi, run
 
 
 def message(text, user_id=31, chat_type="private", chat_id=None, update_id=12):
@@ -79,6 +81,35 @@ class TelegramBot(unittest.TestCase):
         replacement = reset.split("Пароль: ", 1)[1]
         self.assertEqual(sign_in(password).status_code, 401)
         self.assertEqual(sign_in(replacement).status_code, 200)
+
+    def test_check_and_delete_server_requires_fresh_confirmation_from_same_admin(self):
+        name = f"Telegram test {uuid4().hex}"
+        server = self.admin.call("POST", "/servers", data={
+            "name": name, "country": "LT", "city": "Vilnius", "hostname": "telegram-node.vpn.test",
+            "current_ip": "192.0.2.232", "public_key": base64.b64encode(os.urandom(32)).decode(),
+        })
+        path = f"/servers/{server['id']}"
+        try:
+            result = self.commands.handle(message(f"/checkserver {name}"))[1]
+            self.assertIn("в сети", result)
+            self.commands.allowed_ids.add(33)
+            confirmation = self.commands.handle(message("/delserver 192.0.2.232"))[1].split("/confirmdelete ", 1)[1].split()[0]
+            self.assertIn("Проверь код", self.commands.handle(message("/confirmdelete wrong"))[1])
+            self.assertIn("Запроса", self.commands.handle(message(f"/confirmdelete {confirmation}", user_id=33))[1])
+            self.assertEqual(self.admin.call("GET", path)["name"], name)
+            with patch("app.telegram_bot.time.monotonic", return_value=time.monotonic() + 121):
+                self.assertIn("истёк", self.commands.handle(message(f"/confirmdelete {confirmation}"))[1])
+            confirmation = self.commands.handle(message(f"/delserver {server['id']}"))[1].split("/confirmdelete ", 1)[1].split()[0]
+            self.assertIn("удалён из каталога", self.commands.handle(message(f"/confirmdelete {confirmation}"))[1])
+            with self.assertRaises(AdminError) as error:
+                self.admin.call("GET", path)
+            self.assertEqual(error.exception.status, 404)
+        finally:
+            try:
+                self.admin.call("DELETE", path)
+            except AdminError as error:
+                if error.status != 404:
+                    raise
 
     def test_cursor_survives_restart_without_replaying_update(self):
         class FakeTelegram:

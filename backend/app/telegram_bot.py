@@ -5,6 +5,7 @@ import re
 import secrets
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, time as day_time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -26,10 +27,13 @@ HELP = """Управление L0reVPN
 /unblock логин — снять блокировку
 /disconnect логин — завершить VPN-сессии
 /servers — состояние VPN-узлов
+/checkserver название или IP — проверить VPN-узел сейчас
+/delserver название или IP — запросить удаление узла из каталога
 /whoami — показать свой Telegram ID"""
 ERRORS = {
     "login_in_use": "Этот логин уже занят. Для смены пароля используй /password.",
     "user_deleted": "Аккаунт удалён.",
+    "server_not_found": "VPN-узел не найден.",
     "cannot_disable_self": "Служебный аккаунт бота нельзя заблокировать.",
     "invalid_input": "Проверь данные. Для нового аккаунта логин должен содержать 3–64 символа: латиницу, цифры, точку, подчёркивание или дефис.",
 }
@@ -38,6 +42,20 @@ ACTIONS = {
     "/unblock": ("unblock", "Блокировка снята"),
     "/disconnect": ("disconnect", "VPN-сессии завершены"),
 }
+SERVER_COMMANDS = {"/servers", "/checkserver", "/delserver", "/confirmdelete"}
+SERVER_STATUSES = {
+    "online": "в сети",
+    "offline": "недоступен",
+    "maintenance": "обслуживание",
+    "disabled": "отключён",
+}
+
+
+@dataclass(frozen=True)
+class PendingDeletion:
+    server: dict
+    code: str
+    deadline: float
 
 
 class AdminError(Exception):
@@ -104,13 +122,33 @@ class AdminApi:
                 raise AdminError(404)
             offset += page_size
 
+    def find_servers(self, identifier):
+        identifier = identifier.casefold()
+        matches = []
+        for offset in (0, 100, 200):
+            page = self.call("GET", "/servers", params={"limit": 100, "offset": offset})
+            matches.extend(
+                server for server in page
+                if identifier in {
+                    server["id"], " ".join(server["name"].casefold().split()), server["hostname"].casefold(),
+                    (server["current_ip"] or "").casefold(),
+                }
+            )
+            if len(page) < 100:
+                break
+        return matches
+
 
 class BotCommands:
-    def __init__(self, admin, allowed_ids, tz, enrollment=None):
+    def __init__(self, admin, allowed_ids, tz, enrollment=None, node_owner=None):
         self.admin = admin
         self.allowed_ids = allowed_ids
         self.tz = tz
         self.enrollment = enrollment
+        if node_owner is None and len(allowed_ids) == 1:
+            node_owner = next(iter(allowed_ids))
+        self.node_owner = node_owner
+        self.pending_deletions = {}
 
     def handle(self, update):
         message = update.get("message", {})
@@ -123,15 +161,17 @@ class BotCommands:
             or chat.get("id") != user_id or sender.get("is_bot") or not isinstance(text, str)
         ):
             return None
-        if self.enrollment and user_id in self.allowed_ids:
+        parts = text.split()
+        command = parts[0].split("@", 1)[0].lower() if parts else ""
+        if command == "/addserver" and user_id in self.allowed_ids and user_id != self.node_owner:
+            return user_id, "Добавлять VPN-узлы может только владелец L0reVPN."
+        if self.enrollment and user_id == self.node_owner and user_id in self.allowed_ids and command not in SERVER_COMMANDS:
             reply = self.enrollment.handle(user_id, message)
             if reply:
                 return user_id, reply
-        parts = text.split()
-        if not parts or not parts[0].startswith("/"):
+        if not command.startswith("/"):
             return None
-        command, *args = parts
-        command = command.split("@", 1)[0].lower()
+        args = parts[1:]
         if command == "/whoami":
             return user_id, f"Твой Telegram ID: {user_id}"
         if user_id not in self.allowed_ids:
@@ -139,7 +179,7 @@ class BotCommands:
                 return user_id, MEMBER_START
             return None
         try:
-            return user_id, self.dispatch(command, args)
+            return user_id, self.dispatch(command, args, user_id)
         except AdminError as error:
             if error.detail in ERRORS:
                 return user_id, ERRORS[error.detail]
@@ -151,13 +191,18 @@ class BotCommands:
         except (httpx.HTTPError, KeyError, TypeError, ValueError):
             return user_id, "Связь с API прервалась. Проверь состояние аккаунта перед повтором."
 
-    def dispatch(self, command, args):
+    def dispatch(self, command, args, user_id):
         if command in ("/start", "/help"):
-            return HELP + ("\n/addserver — установить VPN-узел через SSH\n/cancel — отменить ввод" if self.enrollment else "")
+            return HELP + ("\n/addserver — установить VPN-узел через SSH\n/cancel — отменить ввод"
+                           if self.enrollment and user_id == self.node_owner else "")
         if command == "/users" and len(args) <= 1:
             return self.users(args[0] if args else "")
         if command == "/servers" and not args:
             return self.servers()
+        if command in ("/checkserver", "/delserver"):
+            return self.server_command(command, " ".join(args), user_id)
+        if command == "/confirmdelete":
+            return self.confirm_delete(args, user_id)
         if command == "/create" and len(args) == 1:
             password = secrets.token_urlsafe(18)
             user = self.admin.call("POST", "/users", data={"login": args[0], "password": password})
@@ -211,13 +256,65 @@ class BotCommands:
         servers = self.admin.call("GET", "/servers", params={"limit": 20})
         if not servers:
             return "VPN-узлов пока нет."
-        lines = []
-        for server in servers:
-            status = {"online": "в сети", "offline": "недоступен", "maintenance": "обслуживание",
-                      "disabled": "отключён"}.get(server["status"], server["status"])
-            load = server["load_percent"]
-            lines.append(f"{server['name'][:100]} · {status}" + (f" · {load}% нагрузки" if load is not None else ""))
-        return "\n".join(lines)
+        return "\n".join(self.server_status(server) for server in servers)
+
+    @staticmethod
+    def server_status(server):
+        status = SERVER_STATUSES.get(server["status"], server["status"])
+        load = server["load_percent"]
+        return f"{server['name'][:100]} · {status}" + (f" · {load}% нагрузки" if load is not None else "")
+
+    def server_command(self, command, identifier, user_id):
+        if command == "/delserver":
+            self.pending_deletions.pop(user_id, None)
+        if not identifier:
+            return f"Укажи название, IP или ID узла. Например {command} LoreVPN-01."
+        matches = self.admin.find_servers(identifier)
+        if not matches:
+            return "VPN-узел не найден. Посмотри список через /servers."
+        if len(matches) > 1:
+            choices = "\n".join(f"{row['name']} · {row['hostname']} · {row['id']}" for row in matches[:8])
+            return f"Найдено несколько узлов. Повтори команду с ID нужного узла.\n{choices}"
+        server = matches[0]
+        if command == "/checkserver":
+            result = self.admin.call("POST", f"/servers/{server['id']}/health-check")
+            latency = result["ping_ms"]
+            return self.server_status(result) + (f" · {latency} мс" if latency is not None else "")
+        code = secrets.token_hex(4)
+        self.pending_deletions[user_id] = PendingDeletion(server, code, time.monotonic() + 120)
+        return (
+            f"Удалить {server['name']} ({server['hostname']}) из каталога и завершить VPN-сеансы на нём?\n"
+            f"Подтверди командой /confirmdelete {code} в течение 2 минут."
+        )
+
+    def confirm_delete(self, args, user_id):
+        pending = self.pending_deletions.get(user_id)
+        if not pending or pending.deadline <= time.monotonic():
+            self.pending_deletions.pop(user_id, None)
+            return "Запроса на удаление нет или он истёк. Используй /delserver."
+        if len(args) != 1 or args[0] != pending.code:
+            return "Проверь код из сообщения для подтверждения удаления."
+        installer = self.enrollment.installer if self.enrollment else None
+        if installer and not installer.busy.acquire(blocking=False):
+            return "Сейчас устанавливается VPN-узел. Повтори после завершения установки."
+        try:
+            path = f"/servers/{pending.server['id']}"
+            current = self.admin.call("GET", path)
+            fields = ("name", "hostname", "current_ip", "wireguard_port", "public_key")
+            if any(current[field] != pending.server[field] for field in fields):
+                self.pending_deletions.pop(user_id, None)
+                return "Параметры узла изменились. Снова запроси удаление через /delserver."
+            self.admin.call("DELETE", path)
+            self.pending_deletions.pop(user_id, None)
+            if installer:
+                try:
+                    installer.forget(current["id"])
+                except OSError:
+                    LOG.warning("Could not remove the relay for a deleted node")
+            return f"Узел {current['name']} удалён из каталога."
+        finally:
+            if installer:
+                installer.busy.release()
 
     def set_vip(self, login, raw_date):
         now = datetime.now(timezone.utc)
@@ -326,6 +423,10 @@ def main():
             raise ValueError
     except ValueError:
         raise SystemExit("TELEGRAM_ADMIN_IDS must contain comma-separated positive Telegram user IDs.") from None
+    raw_owner = os.getenv("TELEGRAM_OWNER_ID", "").strip()
+    if raw_owner and (not raw_owner.isascii() or not raw_owner.isdigit() or int(raw_owner) not in admin_ids):
+        raise SystemExit("TELEGRAM_OWNER_ID must be a positive ID from TELEGRAM_ADMIN_IDS.")
+    node_owner = int(raw_owner) if raw_owner else None
     login, password = os.getenv("TELEGRAM_API_LOGIN", ""), os.getenv("TELEGRAM_API_PASSWORD", "")
     if not login or not password:
         raise SystemExit("Set TELEGRAM_API_LOGIN and TELEGRAM_API_PASSWORD.")
@@ -347,7 +448,7 @@ def main():
 
             installer = Provisioner(offset_path.parent, Path("/opt/lorevpn-node"), installer_api)
             enrollment = EnrollmentFlow(installer, telegram)
-        run(telegram, BotCommands(AdminApi(admin_client, login, password), admin_ids, tz, enrollment), offset_path)
+        run(telegram, BotCommands(AdminApi(admin_client, login, password), admin_ids, tz, enrollment, node_owner), offset_path)
 
 
 if __name__ == "__main__":

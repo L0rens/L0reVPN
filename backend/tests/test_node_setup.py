@@ -6,6 +6,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 from pathlib import Path
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -54,6 +55,12 @@ class EnrollmentTest(unittest.TestCase):
         self.assertIn('удали', self.reply('private password')[1].lower())
         self.assertFalse(self.flow.drafts)
         self.installer.start.assert_not_called()
+
+    def test_only_the_owner_can_enroll_when_there_are_multiple_admins(self):
+        self.bot = BotCommands(Mock(), {31, 32}, ZoneInfo('UTC'), self.flow, node_owner=31)
+        self.assertIn('только владелец', self.reply('/addserver', actor=32)[1])
+        self.assertFalse(self.flow.drafts)
+        self.assertIn('IPv4', self.reply('/addserver')[1])
 
     def test_expired_input_is_removed_and_nonpublic_addresses_are_rejected(self):
         self.flow.drafts[31] = Enrollment(0, ['31.56.177.110', 'root', 'fingerprint', 'secret'])
@@ -129,3 +136,17 @@ class EnrollmentTest(unittest.TestCase):
             finally:
                 relay.shutdown()
                 relay.server_close()
+
+    def test_forget_releases_only_the_selected_managed_agent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            provisioner = Provisioner(path, path, None)
+            first, second = uuid4(), uuid4()
+            one = {'socket': str(path / f'node-{first}.sock')}
+            two = {'socket': str(path / f'node-{second}.sock')}
+            provisioner.save_nodes({'one': one, 'two': two})
+            provisioner.relay(one)
+            provisioner.forget(str(first))
+            self.assertFalse(Path(one['socket']).exists())
+            self.assertEqual(provisioner.nodes, {'two': two})
+            self.assertFalse(provisioner.relays)
