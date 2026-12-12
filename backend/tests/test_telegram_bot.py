@@ -1,0 +1,125 @@
+import os
+import tempfile
+import time
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import httpx
+from fastapi.testclient import TestClient
+
+from app.cli import seed
+from app.main import app
+from app.telegram_bot import AdminApi, BotCommands, TelegramApi, run
+
+
+def message(text, user_id=31, chat_type="private", chat_id=None, update_id=12):
+    return {
+        "update_id": update_id,
+        "message": {
+            "from": {"id": user_id, "is_bot": False},
+            "chat": {"type": chat_type, "id": user_id if chat_id is None else chat_id},
+            "text": text,
+        },
+    }
+
+
+class TelegramBot(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        seed()
+        cls.api = TestClient(app)
+
+    def setUp(self):
+        def forward(request):
+            result = self.api.request(
+                request.method, str(request.url), headers=request.headers, content=request.content,
+            )
+            return httpx.Response(result.status_code, content=result.content)
+
+        client = httpx.Client(base_url="http://testserver", transport=httpx.MockTransport(forward))
+        self.addCleanup(client.close)
+        self.admin = AdminApi(client, "admin@vpn.test", "dev-only-vpn-password")
+        self.commands = BotCommands(self.admin, {31}, ZoneInfo("Europe/Moscow"))
+
+    def test_only_allowlisted_private_chat_calls_admin(self):
+        for update in (
+            message("/create test-member", user_id=32),
+            message("/create test-member", chat_type="group"),
+            message("/create test-member", chat_id=45),
+        ):
+            self.assertIsNone(self.commands.handle(update))
+        self.assertIsNone(self.admin.access_token)
+        self.assertEqual(self.commands.handle(message("/whoami", user_id=32)), (32, "Твой Telegram ID: 32"))
+
+    def test_create_grant_revoke_and_reset(self):
+        login = f"telegram-{uuid4().hex}"
+        reply = self.commands.handle(message(f"/create {login}"))[1]
+        credentials = dict(line.split(": ", 1) for line in reply.splitlines())
+        password = credentials["Пароль"]
+        self.assertEqual(credentials["Логин"], login)
+        self.assertGreaterEqual(len(password), 18)
+        self.assertIn("уже занят", self.commands.handle(message(f"/create {login}"))[1])
+
+        def sign_in(value):
+            return self.api.post("/auth/login", json={"login": login, "password": value})
+
+        self.assertEqual(sign_in(password).json()["subscription"]["status"], "pending")
+        tomorrow = datetime.now(self.commands.tz).date() + timedelta(days=1)
+        self.assertIn("включительно", self.commands.handle(message(f"/vip {login} {tomorrow}"))[1])
+        self.assertEqual(sign_in(password).json()["subscription"]["status"], "active")
+        self.assertIn(login, self.commands.handle(message(f"/users {login}"))[1])
+        self.commands.handle(message(f"/unvip {login}"))
+        self.assertEqual(sign_in(password).json()["subscription"]["status"], "cancelled")
+        reset = self.commands.handle(message(f"/password {login}"))[1]
+        replacement = reset.split("Пароль: ", 1)[1]
+        self.assertEqual(sign_in(password).status_code, 401)
+        self.assertEqual(sign_in(replacement).status_code, 200)
+
+    def test_cursor_survives_restart_without_replaying_update(self):
+        class FakeTelegram:
+            def __init__(self, update_id=12):
+                self.offsets = []
+                self.replies = []
+                self.update = message("/whoami", update_id=update_id)
+
+            def updates(self, offset):
+                self.offsets.append(offset)
+                if len(self.offsets) == 1:
+                    return [self.update, self.update]
+                raise StopIteration
+
+            def send(self, *reply):
+                self.replies.append(reply)
+
+        with tempfile.TemporaryDirectory() as directory:
+            cursor = Path(directory) / "offset"
+            first = FakeTelegram()
+            with self.assertRaises(StopIteration):
+                run(first, self.commands, cursor)
+            self.assertEqual(first.offsets, [0, 13])
+            self.assertEqual(len(first.replies), 1)
+            second = FakeTelegram()
+            with self.assertRaises(StopIteration):
+                run(second, self.commands, cursor)
+            self.assertEqual(second.offsets, [13, 13])
+            self.assertEqual(second.replies, [])
+            last_week = time.time() - timedelta(days=7).total_seconds()
+            os.utime(cursor, (last_week, last_week))
+            after_idle = FakeTelegram(update_id=2)
+            with self.assertRaises(StopIteration):
+                run(after_idle, self.commands, cursor)
+            self.assertEqual(after_idle.offsets, [0, 3])
+            self.assertEqual(len(after_idle.replies), 1)
+
+    def test_polling_uses_message_updates(self):
+        def respond(request):
+            self.assertEqual(request.url.path, "/bot1:sample/getUpdates")
+            self.assertIn(b'"offset":27', request.content)
+            self.assertIn(b'"allowed_updates":["message"]', request.content)
+            return httpx.Response(200, json={"ok": True, "result": []})
+
+        with httpx.Client(base_url="https://api.telegram.org/bot1:sample/", transport=httpx.MockTransport(respond)) as client:
+            self.assertEqual(TelegramApi(client).updates(27), [])

@@ -8,6 +8,7 @@ fun quoted(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\
 android {
     namespace = "io.lorevpn"
     compileSdk = 35
+    sourceSets["main"].res.srcDir(rootProject.file("../assets/client"))
     buildToolsVersion = "35.0.0"
     defaultConfig {
         applicationId = "io.lorevpn"

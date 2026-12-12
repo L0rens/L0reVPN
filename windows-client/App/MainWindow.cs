@@ -4,6 +4,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Notifications;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using LoreVpn.Core;
 
@@ -11,11 +12,18 @@ namespace LoreVpn.App;
 
 internal sealed class MainWindow : Window
 {
-    private static readonly IBrush BackgroundColor = Brush.Parse("#0C111A");
-    private static readonly IBrush PanelColor = Brush.Parse("#15202F");
-    private static readonly IBrush TextColor = Brush.Parse("#E7EEFB");
-    private static readonly IBrush Muted = Brush.Parse("#AEBED0");
-    private static readonly IBrush Mint = Brush.Parse("#75EAC2");
+    private static readonly IBrush BackgroundColor = Brush.Parse("#14121D");
+    private static readonly IBrush PanelColor = Brush.Parse("#241F32");
+    private static readonly IBrush TextColor = Brush.Parse("#F4EDF7");
+    private static readonly IBrush Muted = Brush.Parse("#C3BAD0");
+    private static readonly IBrush Mint = Brush.Parse("#B9D7AA");
+    private static readonly Lazy<Bitmap> Tai = new(() =>
+    {
+        using var stream = typeof(MainWindow).Assembly.GetManifestResourceStream("L0reVPN.Tai.webp")
+            ?? throw new InvalidOperationException("Tai artwork is missing.");
+        return new Bitmap(stream);
+    });
+
     private readonly VpnController controller;
     private readonly WindowNotificationManager notices;
     private VpnStage lastNotice;
@@ -138,7 +146,7 @@ internal sealed class MainWindow : Window
     private void DrawAuth()
     {
         var fields = new StackPanel { Spacing = 12 };
-        fields.Children.Add(Label("Вход", 24, TextColor, true));
+        root.Children.Add(TaiPanel(Label("Вход в VPN", 29, TextColor, true)));
         if (string.IsNullOrWhiteSpace(Settings.ConfiguredOrigin))
         {
             var origin = new TextBox { Text = address, Watermark = "https://…/api" };
@@ -209,8 +217,11 @@ internal sealed class MainWindow : Window
             }
         }), true);
         power.IsEnabled = !busy && !inProgress && (active || (selected is not null && subscription?.Active == true));
-        hero.Children.Add(power);
-        root.Children.Add(Card(hero));
+        root.Children.Add(Card(new StackPanel
+        {
+            Spacing = 14,
+            Children = { TaiHeader(hero), power },
+        }));
 
         var header = new Grid { ColumnDefinitions = new("*,Auto") };
         header.Children.Add(Label("Серверы", 20, TextColor, true));
@@ -241,9 +252,45 @@ internal sealed class MainWindow : Window
             });
             item.IsEnabled = !busy && !inProgress && online;
             item.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            item.Background = selected == node.Id ? Brush.Parse("#1A3833") : PanelColor;
+            item.Background = selected == node.Id ? Brush.Parse("#343D38") : PanelColor;
             root.Children.Add(item);
         }
+    }
+
+    private static Border TaiPanel(Control content) => new()
+    {
+        Padding = new Thickness(18, 8, 8, 8),
+        Background = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(Color.Parse("#30263C"), 0),
+                new GradientStop(Color.Parse("#403449"), 1),
+            },
+        },
+        CornerRadius = new CornerRadius(18),
+        Child = TaiHeader(content),
+    };
+
+    private static Grid TaiHeader(Control content)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,160"), ColumnSpacing = 10 };
+        content.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(content);
+        var portrait = new Image
+        {
+            Name = "TaiMascot",
+            Source = Tai.Value,
+            Width = 160,
+            Height = 170,
+            Stretch = Stretch.Uniform,
+            IsHitTestVisible = false,
+        };
+        Grid.SetColumn(portrait, 1);
+        grid.Children.Add(portrait);
+        return grid;
     }
 
     private void DrawSettings()
@@ -367,6 +414,7 @@ internal sealed class MainWindow : Window
             button.Background = Mint;
             button.Foreground = BackgroundColor;
             button.FontWeight = FontWeight.SemiBold;
+            button.MinHeight = 44;
         }
         button.Click += async (_, _) => await click();
         return button;

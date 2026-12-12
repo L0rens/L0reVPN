@@ -10,15 +10,19 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,7 +55,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -99,10 +105,10 @@ class ClientModel(application: Application) : AndroidViewModel(application) {
 }
 
 private val clientPalette = darkColorScheme(
-    primary = Color(0xFF75EAC2), onPrimary = Color(0xFF0A291F),
-    background = Color(0xFF0C111A), surface = Color(0xFF111A28),
-    surfaceVariant = Color(0xFF1F2C3E), onSurface = Color(0xFFE7EEFB),
-    onSurfaceVariant = Color(0xFFAFBED0), error = Color(0xFFFFB0BD),
+    primary = Color(0xFFB9D7AA), onPrimary = Color(0xFF192718),
+    background = Color(0xFF14121D), surface = Color(0xFF241F32),
+    surfaceVariant = Color(0xFF362C45), onSurface = Color(0xFFF4EDF7),
+    onSurfaceVariant = Color(0xFFC3BAD0), error = Color(0xFFFFB0BD),
 )
 
 @Composable
@@ -198,7 +204,12 @@ private fun AuthScreen(modifier: Modifier, state: VpnState, controller: VpnContr
     var login by rememberSaveable { mutableStateOf("") }
     var password by androidx.compose.runtime.remember { mutableStateOf("") }
     LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { Spacer(Modifier.height(20.dp)); Text("Вход", style = MaterialTheme.typography.headlineLarge) }
+        item {
+            Spacer(Modifier.height(8.dp))
+            TaiHeader {
+                Text("Вход в VPN", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            }
+        }
         item { Feedback(state) }
         if (BuildConfig.API_URL.isBlank()) item {
             Input(address, { address = it }, "Адрес API (HTTPS)", KeyboardType.Uri)
@@ -222,6 +233,25 @@ private fun AuthScreen(modifier: Modifier, state: VpnState, controller: VpnContr
 private fun Input(value: String, onChange: (String) -> Unit, label: String, keyboard: KeyboardType) {
     OutlinedTextField(value, onChange, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard))
+}
+
+@Composable
+private fun TaiHeader(content: @Composable ColumnScope.() -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().background(
+            Brush.horizontalGradient(listOf(Color(0xFF30263C), Color(0xFF403449))),
+            RoundedCornerShape(18.dp),
+        ).padding(start = 16.dp, end = 5.dp, top = 7.dp, bottom = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp), content = content)
+        Image(
+            painter = painterResource(R.drawable.tai),
+            contentDescription = null,
+            modifier = Modifier.size(112.dp),
+        )
+    }
 }
 
 @Composable
@@ -251,19 +281,19 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
             Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(21.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TaiHeader {
                         Icon(if (connected) Icons.Default.CheckCircle else Icons.Default.Lock, null,
                             tint = MaterialTheme.colorScheme.primary)
-                        Text(statusText, style = MaterialTheme.typography.headlineSmall)
+                        Text(statusText, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Text(when (state.vip) {
+                            "active" -> "VIP активен" + (state.vipExpiry?.let { " до " + it.take(10) } ?: "")
+                            "expired" -> "Срок VIP истёк"
+                            "cancelled" -> "VIP отменён"
+                            "suspended" -> "VIP приостановлен"
+                            else -> "VIP ожидает активации"
+                        }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (connected) state.connectedAt?.let { Text("С " + it.toString().substring(11, 16) + " UTC") }
                     }
-                    Text(when (state.vip) {
-                        "active" -> "VIP активен" + (state.vipExpiry?.let { " до " + it.take(10) } ?: "")
-                        "expired" -> "Срок VIP истёк"
-                        "cancelled" -> "VIP отменён"
-                        "suspended" -> "VIP приостановлен"
-                        else -> "VIP ожидает активации"
-                    }, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (connected) state.connectedAt?.let { Text("Подключён с " + it.toString().substring(11, 16) + " UTC") }
                     if (state.vip == "active") Button(
                         onClick = { if (connected) controller.disconnect() else connect() },
                         enabled = !inProgress && (connected || state.nodes.any { it.id == state.selected && it.status == "online" }),
@@ -287,7 +317,7 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
                     connect()
                 } else details(node.id)
             }, enabled = !inProgress, modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = if (node.id == state.selected) Color(0xFF183630) else MaterialTheme.colorScheme.surface)) {
+                colors = CardDefaults.cardColors(containerColor = if (node.id == state.selected) Color(0xFF343D38) else MaterialTheme.colorScheme.surface)) {
                 Row(Modifier.fillMaxWidth().padding(15.dp), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -9,7 +9,9 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <AssemblyMetadata Include="L0reVpn.ApiUrl" Value="$(VpnApiUrl)" />
+    <AvaloniaResource Include="Fonts/**" />
     <EmbeddedResource Include="icon.png" />
+    <EmbeddedResource Include="../../assets/client/drawable-nodpi/tai.webp" LogicalName="L0reVPN.Tai.webp" />
     <InternalsVisibleTo Include="LoreVpn.Tests" />
   </ItemGroup>
 </Project>

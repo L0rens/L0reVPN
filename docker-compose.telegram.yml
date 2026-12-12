@@ -1,0 +1,13 @@
+services:
+  telegram-bot:
+    build: ./backend
+    command: ["python", "-m", "app.telegram_bot"]
+    env_file: ${VIPVPN_TELEGRAM_ENV:-.env.telegram}
+    volumes:
+      - telegram_state:/var/lib/lorevpn-bot
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+volumes:
+  telegram_state:

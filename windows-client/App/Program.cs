@@ -3,6 +3,7 @@ using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 using LoreVpn.Core;
@@ -13,7 +14,10 @@ internal static class Program
 {
     [STAThread]
     private static void Main(string[] args) =>
-        AppBuilder.Configure<LoreApp>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
+        AppBuilder.Configure<LoreApp>()
+            .UsePlatformDetect()
+            .With(new FontManagerOptions { DefaultFamilyName = "avares://LoreVpn/Fonts#Open Sans" })
+            .StartWithClassicDesktopLifetime(args);
 }
 
 internal sealed class LoreApp : Application

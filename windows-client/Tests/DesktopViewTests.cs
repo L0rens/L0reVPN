@@ -32,6 +32,7 @@ public sealed class DesktopViewTests
         var controller = new VpnController(new MemorySecrets(), new NoBroker(), http);
         var window = new MainWindow(controller);
         Assert.Equal("L0reVPN", window.Title);
+        Assert.Contains(window.GetLogicalDescendants().OfType<Image>(), image => image.Name == "TaiMascot" && image.Source is not null);
         var fields = window.GetLogicalDescendants().OfType<TextBox>().ToList();
         Assert.Contains(fields, field => field.Watermark == "Логин");
         Assert.Contains(fields, field => field.PasswordChar != '\0');
