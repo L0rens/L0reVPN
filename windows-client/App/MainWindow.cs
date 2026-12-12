@@ -25,9 +25,8 @@ internal sealed class MainWindow : Window
     private ClientView view = new();
     private Guid? selected;
     private string screen = "home";
-    private string authMode = "login";
     private string address;
-    private string email = "";
+    private string login = "";
     private bool busy;
     private bool allowClose;
     private bool tickRunning;
@@ -58,7 +57,7 @@ internal sealed class MainWindow : Window
             view = update;
             if (update.Account is null) screen = "home";
             if (update.ConnectedServer.HasValue) selected = update.ConnectedServer;
-            if (!busy && update.Account is null && update.Message is null && authMode == "login") return;
+            if (!busy && update.Account is null && update.Message is null) return;
             Draw();
         });
         timer.Tick += async (_, _) =>
@@ -138,43 +137,29 @@ internal sealed class MainWindow : Window
 
     private void DrawAuth()
     {
-        var mode = authMode;
-        var title = mode switch { "register" => "Регистрация", "forgot" => "Восстановление пароля",
-            "reset" => "Новый пароль", _ => "Вход" };
         var fields = new StackPanel { Spacing = 12 };
-        fields.Children.Add(Label(title, 24, TextColor, true));
-        var origin = new TextBox { Text = address, Watermark = "https://…/api" };
-        origin.TextChanged += (_, _) => address = origin.Text?.Trim() ?? "";
-        fields.Children.Add(Field("Адрес API", origin));
-        var mail = new TextBox { Text = email, Watermark = "Email" };
-        mail.TextChanged += (_, _) => email = mail.Text?.Trim() ?? "";
-        if (mode != "reset") fields.Children.Add(Field("Email", mail));
+        fields.Children.Add(Label("Вход", 24, TextColor, true));
+        if (string.IsNullOrWhiteSpace(Settings.ConfiguredOrigin))
+        {
+            var origin = new TextBox { Text = address, Watermark = "https://…/api" };
+            origin.TextChanged += (_, _) => address = origin.Text?.Trim() ?? "";
+            fields.Children.Add(Field("Адрес API", origin));
+        }
+        var identifier = new TextBox { Text = login, Watermark = "Логин" };
+        identifier.TextChanged += (_, _) => login = identifier.Text?.Trim() ?? "";
+        fields.Children.Add(Field("Логин", identifier));
         var password = new TextBox { PasswordChar = '●', Watermark = "Пароль" };
-        var token = new TextBox { Watermark = "Одноразовый код" };
-        if (mode == "reset") fields.Children.Add(Field("Код восстановления", token));
-        if (mode != "forgot") fields.Children.Add(Field("Пароль", password));
-        fields.Children.Add(Button(mode switch { "register" => "Создать аккаунт", "forgot" => "Получить код",
-            "reset" => "Сменить пароль", _ => "Войти" }, () => DoAsync(async () =>
+        fields.Children.Add(Field("Пароль", password));
+        fields.Children.Add(Button("Войти", () => DoAsync(async () =>
         {
             var entered = password.Text ?? "";
             password.Clear();
-            if (mode is "forgot" or "reset")
-                await controller.RecoverAsync(address, email, token.Text?.Trim() ?? "", entered, lifetime.Token);
-            else
-            {
-                await controller.LoginAsync(address, email, entered, mode == "register", lifetime.Token);
-                if (controller.Current.Account is not null && VpnApi.ParseOrigin(address) is { } originUrl)
-                    Settings.SaveOrigin(originUrl.ToString());
-            }
+            await controller.LoginAsync(address, login, entered, lifetime.Token);
+            if (controller.Current.Account is not null && string.IsNullOrWhiteSpace(Settings.ConfiguredOrigin) &&
+                VpnApi.ParseOrigin(address) is { } originUrl)
+                Settings.SaveOrigin(originUrl.ToString());
         }), true));
 
-        var choices = new WrapPanel { ItemSpacing = 8, LineSpacing = 8 };
-        foreach (var (id, name) in new[] { ("login", "Вход"), ("register", "Регистрация"), ("forgot", "Забыли пароль?"), ("reset", "Ввести код") })
-        {
-            if (id == mode) continue;
-            choices.Children.Add(Button(name, () => { authMode = id; Draw(); return Task.CompletedTask; }));
-        }
-        fields.Children.Add(choices);
         root.Children.Add(Card(fields));
     }
 
@@ -264,7 +249,7 @@ internal sealed class MainWindow : Window
     private void DrawSettings()
     {
         root.Children.Add(Label("Настройки", 24, TextColor, true));
-        root.Children.Add(Label(view.Account!.Email, 14, Muted));
+        root.Children.Add(Label(view.Account!.Login, 14, Muted));
         if (OperatingSystem.IsWindows())
         {
             var auto = new CheckBox { Content = "Запускать при входе в Windows", IsChecked = Settings.AutoStartEnabled() };

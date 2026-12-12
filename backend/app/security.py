@@ -23,7 +23,7 @@ ACCESS_SECONDS = 900
 password_hasher = PasswordHasher(time_cost=3, memory_cost=32768, parallelism=2)
 dummy_hash = password_hasher.hash(secrets.token_urlsafe(32))
 bearer = HTTPBearer(auto_error=False)
-ACCOUNT_COLUMNS = "id, email, role, status, created_at, updated_at, last_login_at"
+ACCOUNT_COLUMNS = "id, login, role, status, created_at, updated_at, last_login_at"
 
 
 def clock():

@@ -7,7 +7,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, Field, IPvAnyAddress, field_validator, model_validator
 
-from .auth import EmailInput, Input, Register
+from .auth import Input, NewLogin, NewPassword
 from .db import connect
 from .peers import DEVICE_FIELDS, SERVER_FIELDS, revoke, sync_server, wireguard_key
 from .security import ACCOUNT_COLUMNS, AdminUser, password_hasher, subscription
@@ -15,6 +15,22 @@ from .security import ACCOUNT_COLUMNS, AdminUser, password_hasher, subscription
 router = APIRouter(prefix="/admin", tags=["admin"])
 Offset = Annotated[int, Query(ge=0)]
 Limit = Annotated[int, Query(ge=1, le=200)]
+
+
+class CreateAccount(Input):
+    login: NewLogin
+    password: NewPassword
+
+
+class UpdateAccount(Input):
+    login: NewLogin | None = None
+    password: NewPassword | None = None
+
+    @model_validator(mode="after")
+    def require_change(self):
+        if self.login is None and self.password is None:
+            raise ValueError("missing_account_change")
+        return self
 
 
 class VIP(Input):
@@ -117,28 +133,28 @@ def list_users(
 ):
     with connect() as db:
         return db.execute(
-            """SELECT u.id, u.email, u.role, u.status, u.created_at, u.updated_at, u.last_login_at,
+            """SELECT u.id, u.login, u.role, u.status, u.created_at, u.updated_at, u.last_login_at,
                       COALESCE(CASE WHEN s.status = 'active' AND s.expires_at <= now() THEN 'expired'
                                WHEN s.status = 'active' AND s.starts_at > now() THEN 'pending'
                                ELSE s.status END, 'pending') AS vip_status, s.starts_at, s.expires_at
                FROM users u LEFT JOIN subscriptions s ON u.id = s.user_id
-               WHERE strpos(u.email, lower(%s)) > 0 AND (%s::text IS NULL OR u.status = %s)
+               WHERE strpos(u.login, lower(%s)) > 0 AND (%s::text IS NULL OR u.status = %s)
                ORDER BY u.created_at DESC, u.id LIMIT %s OFFSET %s""",
             (search, status, status, limit, offset),
         ).fetchall()
 
 
 @router.post("/users", status_code=201)
-def create_user(data: Register, admin: AdminUser):
+def create_user(data: CreateAccount, admin: AdminUser):
     try:
         with connect() as db:
             row = db.execute(
-                f"INSERT INTO users (email, password_hash) VALUES (%s, %s) RETURNING {ACCOUNT_COLUMNS}",
-                (data.email, password_hasher.hash(data.password)),
+                f"INSERT INTO users (login, password_hash) VALUES (%s, %s) RETURNING {ACCOUNT_COLUMNS}",
+                (data.login.casefold(), password_hasher.hash(data.password)),
             ).fetchone()
             audit(db, admin, "user.create", "user", row["id"])
     except UniqueViolation:
-        raise HTTPException(409, "email_in_use") from None
+        raise HTTPException(409, "login_in_use") from None
     return row
 
 
@@ -150,20 +166,30 @@ def user_info(user_id: UUID, _admin: AdminUser):
 
 
 @router.patch("/users/{user_id}")
-def edit_user(user_id: UUID, data: EmailInput, admin: AdminUser):
+def edit_user(user_id: UUID, data: UpdateAccount, admin: AdminUser):
+    login = data.login.casefold() if data.login is not None else None
+    password_hash = password_hasher.hash(data.password) if data.password is not None else None
+    affected = set()
     try:
         with connect() as db:
             row = user_row(db, user_id, lock=True)
             if row["status"] == "deleted":
                 raise HTTPException(409, "user_deleted")
             result = db.execute(
-                f"UPDATE users SET email = %s, updated_at = now() WHERE id = %s RETURNING {ACCOUNT_COLUMNS}",
-                (data.email, user_id),
+                f"""UPDATE users SET login = COALESCE(%s, login), password_hash = COALESCE(%s, password_hash),
+                       updated_at = now() WHERE id = %s RETURNING {ACCOUNT_COLUMNS}""",
+                (login, password_hash, user_id),
             ).fetchone()
-            db.execute("DELETE FROM one_time_tokens WHERE user_id = %s AND purpose = 'reset'", (user_id,))
-            audit(db, admin, "user.email", "user", user_id)
+            if password_hash is not None:
+                db.execute("UPDATE refresh_sessions SET revoked_at = now() WHERE user_id = %s", (user_id,))
+                db.execute("DELETE FROM one_time_tokens WHERE user_id = %s", (user_id,))
+                affected = revoke(db, "d.user_id = %s", (user_id,))
+            audit(db, admin, "user.update", "user", user_id, {
+                "login_changed": login is not None, "password_changed": password_hash is not None,
+            })
     except UniqueViolation:
-        raise HTTPException(409, "email_in_use") from None
+        raise HTTPException(409, "login_in_use") from None
+    sync_affected(affected)
     return result
 
 
@@ -442,7 +468,7 @@ def revoke_peer(peer_id: UUID, admin: AdminUser):
 def audit_logs(_admin: AdminUser, limit: Limit = 100, offset: Offset = 0):
     with connect() as db:
         return db.execute(
-            """SELECT l.*, u.email AS admin_email FROM admin_audit_logs l JOIN users u ON u.id = l.admin_user_id
+            """SELECT l.*, u.login AS admin_login FROM admin_audit_logs l JOIN users u ON u.id = l.admin_user_id
                ORDER BY l.id DESC LIMIT %s OFFSET %s""", (limit, offset),
         ).fetchall()
 
@@ -451,7 +477,7 @@ def audit_logs(_admin: AdminUser, limit: Limit = 100, offset: Offset = 0):
 def connection_events(_admin: AdminUser, limit: Limit = 100, offset: Offset = 0):
     with connect() as db:
         return db.execute(
-            """SELECT e.*, u.email, s.name AS server_name FROM connection_events e JOIN users u ON u.id = e.user_id
+            """SELECT e.*, u.login, s.name AS server_name FROM connection_events e JOIN users u ON u.id = e.user_id
                LEFT JOIN vpn_servers s ON e.server_id = s.id ORDER BY e.id DESC LIMIT %s OFFSET %s""",
             (limit, offset),
         ).fetchall()

@@ -24,7 +24,7 @@ internal data class Device(val id: String, val name: String, val revoked: Boolea
 
 internal data class VpnState(
     val loading: Boolean = true,
-    val email: String? = null,
+    val login: String? = null,
     val vip: String = "pending",
     val vipExpiry: String? = null,
     val nodes: List<Node> = emptyList(),
@@ -33,7 +33,6 @@ internal data class VpnState(
     val stage: Stage = Stage.AuthenticationRequired,
     val connectedAt: Instant? = null,
     val error: String? = null,
-    val notice: String? = null,
 )
 
 internal data class Lease(val server: String, val device: String, val endpoint: String, val serverKey: String,

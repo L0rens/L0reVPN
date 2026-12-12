@@ -42,13 +42,16 @@ docker compose --env-file .env.development exec -T backend python -m unittest di
 Пользователи `admin@vpn.test`, `vip@vpn.test`, `expired@vpn.test` и
 `blocked@vpn.test` используют dev-only пароль `dev-only-vpn-password`.
 В production создавайте администратора интерактивно через
-`python -m app.cli create-admin <email>`. OpenAPI доступен в `/api/docs`.
+`python -m app.cli create-admin <логин>`. OpenAPI доступен в `/api/docs`.
 
 Access token действует 15 минут. Refresh token ротируется при обновлении,
 а выход отзывает сессию. При вычислении VIP учитываются обе даты и
-сохранённый статус. Чтобы доставлять коды восстановления, настройте
-`SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` и при необходимости
-`SMTP_USERNAME` с `SMTP_PASSWORD`. SMTP должен поддерживать STARTTLS.
+сохранённый статус. В админке откройте «Пользователи → Пользователь», задайте логин и пароль
+и сохраните аккаунт. VIP назначается отдельно. При необходимости
+администратор задаёт новый пароль через «Изменить», при этом старые сессии
+и активные подключения отзываются. Клиенты используют логин и пароль.
+После обновления существующие аккаунты продолжают входить по прежнему
+логину, в том числе если он выглядит как адрес почты.
 
 Изменённые файлы этапа включают `backend/app/auth.py`, `security.py`,
 `db.py`, `cli.py`, `main.py` и `backend/tests/`.

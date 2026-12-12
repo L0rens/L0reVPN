@@ -53,17 +53,17 @@
    `POSTGRES_PASSWORD`. В `.env.production.backend` задайте
    соответствующие `PGDATABASE`, `PGUSER`, `PGPASSWORD` и отдельный
    `APP_SECRET` (например, значение из `openssl rand -hex 32`).
-   Для доставки восстановления пароля добавьте параметры SMTP из README.
 
    ```sh
    docker compose --env-file .env.production -f docker-compose.production.yml config --quiet
    docker compose --env-file .env.production -f docker-compose.production.yml up --build -d --wait
-   docker compose --env-file .env.production -f docker-compose.production.yml exec backend python -m app.cli create-admin <email>
+   docker compose --env-file .env.production -f docker-compose.production.yml exec backend python -m app.cli create-admin <логин>
    ```
 
 6. В панели создайте VPN-сервер с DNS-именем, портом и публичным ключом
    интерфейса. Запустите проверку, убедитесь, что статус «В сети».
-   Создайте пользователя и назначьте VIP с датой начала и окончания.
+   В разделе «Пользователи» создайте аккаунт с логином и паролем,
+   затем назначьте VIP с датой начала и окончания.
 
 ## Смена адреса и диагностика
 

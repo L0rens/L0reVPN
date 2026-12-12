@@ -51,7 +51,7 @@ function Login({ onLogin }) {
     setBusy(true);
     setError('');
     try {
-      onLogin(await login(data.get('email'), data.get('password')));
+      onLogin(await login(data.get('login'), data.get('password')));
     } catch (failure) {
       setError(failure.message);
     } finally {
@@ -64,7 +64,7 @@ function Login({ onLogin }) {
     <p>Войдите с аккаунтом администратора.</p>
     <Notice value={error} />
     <form onSubmit={submit}>
-      <Field name="email" label="Email" type="email" autoComplete="username" required />
+      <Field name="login" label="Логин" autoComplete="username" required />
       <Field name="password" label="Пароль" type="password" autoComplete="current-password" required />
       <button className="primary login-button" disabled={busy}>{busy ? 'Вход…' : 'Войти'} <ArrowRight size={17} /></button>
     </form>
@@ -153,7 +153,7 @@ function Overview({ data }) {
       </section>
       <section className="panel"><div className="section-title"><h2><Activity size={19} /> Последние подключения</h2></div>
         {data.events.length ? data.events.map((row) => <div className="event-row" key={row.id}>
-          <span className="event-mark" /><div><strong>{labels[row.event_type] ?? row.event_type}</strong><small>{row.email} · {row.server_name ?? empty}</small></div><small>{date(row.created_at)}</small>
+          <span className="event-mark" /><div><strong>{labels[row.event_type] ?? row.event_type}</strong><small>{row.login} · {row.server_name ?? empty}</small></div><small>{date(row.created_at)}</small>
         </div>) : <div className="empty">Событий пока нет</div>}
       </section>
     </div>
@@ -233,7 +233,7 @@ function App() {
   const actions = (...buttons) => <div className="actions">{buttons}</div>;
   const columns = {
     users: [
-      ['Email', (row) => <strong>{row.email}</strong>], ['Роль', (row) => labels[row.role]],
+      ['Логин', (row) => <strong>{row.login}</strong>], ['Роль', (row) => labels[row.role]],
       ['Аккаунт', (row) => <Badge value={row.status} />], ['VIP', (row) => <Badge value={row.vip_status} />],
       ['Последний вход', (row) => date(row.last_login_at)],
       ['Действия', (row) => row.status !== 'deleted' && actions(
@@ -246,7 +246,7 @@ function App() {
       )],
     ],
     vip: [
-      ['Email', (row) => <strong>{row.email}</strong>], ['VIP', (row) => <Badge value={row.vip_status} />],
+      ['Логин', (row) => <strong>{row.login}</strong>], ['VIP', (row) => <Badge value={row.vip_status} />],
       ['Начало', (row) => date(row.starts_at)], ['Окончание', (row) => date(row.expires_at)],
       ['Действия', (row) => row.status !== 'deleted' && actions(
         action(row.expires_at ? 'Изменить срок' : 'Назначить', () => setModal({ type: 'vip', row })),
@@ -279,12 +279,12 @@ function App() {
       ['Действия', (row) => !row.blocked_at && action('Отозвать', () => mutate('/peers/' + row.id + '/revoke', 'POST', undefined, 'Отозвать этот пир WireGuard?'))],
     ],
     events: [
-      ['Время', (row) => date(row.created_at)], ['Пользователь', (row) => row.email],
+      ['Время', (row) => date(row.created_at)], ['Пользователь', (row) => row.login],
       ['Сервер', (row) => row.server_name], ['Событие', (row) => labels[row.event_type] ?? row.event_type],
       ['Код ошибки', (row) => row.error_code],
     ],
     audit: [
-      ['Время', (row) => date(row.created_at)], ['Администратор', (row) => row.admin_email],
+      ['Время', (row) => date(row.created_at)], ['Администратор', (row) => row.admin_login],
       ['Действие', (row) => <code>{row.action}</code>], ['Объект', (row) => row.target_type],
       ['ID', (row) => <code>{row.target_id ?? empty}</code>],
     ],
@@ -292,7 +292,16 @@ function App() {
   const title = pages.find(([id]) => id === page)[1];
   async function save(form) {
     const { type, row } = modal;
-    if (type === 'user') await api('/admin/users' + (row ? '/' + row.id : ''), row ? 'PATCH' : 'POST', form);
+    if (type === 'user') {
+      if (!row) {
+        await api('/admin/users', 'POST', form);
+      } else {
+        const changes = {};
+        if (form.login !== row.login) changes.login = form.login;
+        if (form.password) changes.password = form.password;
+        if (Object.keys(changes).length) await api('/admin/users/' + row.id, 'PATCH', changes);
+      }
+    }
     if (type === 'vip') {
       await api('/admin/users/' + row.id + '/vip', 'POST', {
         ...form, starts_at: new Date(form.starts_at).toISOString(), expires_at: new Date(form.expires_at).toISOString(),
@@ -312,7 +321,7 @@ function App() {
         <Icon size={18} />{label}
       </button>)}
     </nav>
-      <div className="account"><div className="avatar">{account.email[0].toUpperCase()}</div><div><strong>{account.email}</strong><small>Администратор</small></div>
+      <div className="account"><div className="avatar">{account.login[0].toUpperCase()}</div><div><strong>{account.login}</strong><small>Администратор</small></div>
         <button className="icon-button" aria-label="Выйти" type="button" onClick={async () => {
           try { await logout(); } finally { setAccount(null); setModal(null); }
         }}><LogOut size={18} /></button>
@@ -322,19 +331,19 @@ function App() {
       <header className="page-head"><div className="page-title"><Gauge size={23} /><h1>{title}</h1></div>
         <div className="tools">
           {page !== 'settings' && <Button onClick={refresh}><RefreshCw size={17} /> Обновить</Button>}
-          {page === 'users' && <Button primary onClick={() => setModal({ type: 'user' })}><Plus size={18} /> Пользователь</Button>}
+          {page === 'users' && <Button primary onClick={() => setModal({ type: 'user' })}><Plus size={18} /> Создать аккаунт</Button>}
           {page === 'servers' && <Button primary onClick={() => setModal({ type: 'server' })}><Plus size={18} /> Сервер</Button>}
         </div>
       </header>
       <Notice value={error} />
       {page === 'dashboard' && data && <Overview data={data} />}
-      {page === 'settings' && <section className="panel settings"><h2>Учётная запись</h2><p>{account.email}</p><p><a href="/api/docs">Документация API <ArrowRight size={15} /></a></p><p><a href="/api/legal/terms">Условия использования <ArrowRight size={15} /></a></p><p><a href="/api/legal/privacy">Конфиденциальность <ArrowRight size={15} /></a></p></section>}
+      {page === 'settings' && <section className="panel settings"><h2>Учётная запись</h2><p>{account.login}</p><p><a href="/api/docs">Документация API <ArrowRight size={15} /></a></p><p><a href="/api/legal/terms">Условия использования <ArrowRight size={15} /></a></p><p><a href="/api/legal/privacy">Конфиденциальность <ArrowRight size={15} /></a></p></section>}
       {paginated && <section className="panel">
         {['users', 'vip'].includes(page) && <div className="filters">
-          <label className="search"><Search size={17} /><input type="search" aria-label="Поиск по email" placeholder="Поиск по email" value={search} onChange={(event) => { setSearch(event.target.value); setOffset(0); }} /></label>
+          <label className="search"><Search size={17} /><input type="search" aria-label="Поиск по логину" placeholder="Поиск по логину" value={search} onChange={(event) => { setSearch(event.target.value); setOffset(0); }} /></label>
           <Select label="Статус аккаунта" options={[[ '', 'Все статусы'], ...options(['active', 'blocked', 'deleted'])]} value={userStatus} onChange={(event) => { setUserStatus(event.target.value); setOffset(0); }} />
         </div>}
-        {page === 'devices' && userDevices && <div className="section-title"><h2>{userDevices.email}</h2><Button onClick={() => navigate('devices')}>Все устройства</Button></div>}
+        {page === 'devices' && userDevices && <div className="section-title"><h2>{userDevices.login}</h2><Button onClick={() => navigate('devices')}>Все устройства</Button></div>}
         {data && <Table columns={columns[page]} rows={data} ariaLabel={title} />}
         {data && <div className="pagination">
           <Button aria-label="Предыдущая страница" disabled={!offset} onClick={() => setOffset(offset - batch)}><ChevronLeft size={17} /></Button>
@@ -346,11 +355,15 @@ function App() {
     </main>
     {modal && <Modal title={modal.type === 'vip' ? 'VIP-подписка' : (editing ? 'Редактирование' : 'Новая запись')} onClose={() => setModal(null)} onSave={save}>
       {modal.type === 'user' && <>
-        <Field label="Email" name="email" type="email" defaultValue={editing?.email} required autoFocus />
-        {!editing && <Field label="Пароль" name="password" type="password" minLength={12} maxLength={128} autoComplete="new-password" required />}
+        <Field label="Логин" name="login" defaultValue={editing?.login}
+          minLength={3} maxLength={editing ? 254 : 64}
+          pattern={editing ? undefined : '[A-Za-z0-9][A-Za-z0-9._\\-]{2,63}'}
+          title="3–64 символа: латинские буквы, цифры, точка, подчёркивание или дефис" required autoFocus />
+        <Field label={editing ? 'Новый пароль (по желанию)' : 'Пароль'} name="password" type="password"
+          minLength={12} maxLength={128} autoComplete="new-password" required={!editing} />
       </>}
       {modal.type === 'vip' && <>
-        <p>{editing.email}</p>
+        <p>{editing.login}</p>
         <Field label="Начало" name="starts_at" type="datetime-local" defaultValue={localTime(editing.starts_at ?? Date.now())} required />
         <Field label="Окончание" name="expires_at" type="datetime-local" defaultValue={localTime(editing.expires_at ?? Date.now() + 30 * 86400000)} required />
         <Select label="Статус" name="status" options={options(['active', 'pending', 'suspended', 'cancelled', 'expired'])} defaultValue={editing.expires_at ? editing.vip_status : 'active'} />

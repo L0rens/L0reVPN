@@ -3,17 +3,17 @@ import base64
 import hashlib
 import getpass
 
-from .auth import Register
+from .admin import CreateAccount
 from .db import connect
 from .security import APP_ENV, password_hasher
 
 
-def create_admin(email):
-    data = Register(email=email, password=getpass.getpass("Administrator password: "))
+def create_admin(login):
+    data = CreateAccount(login=login, password=getpass.getpass("Administrator password: "))
     with connect() as db:
         db.execute(
-            "INSERT INTO users (email, password_hash, role) VALUES (%s, %s, 'admin')",
-            (data.email, password_hasher.hash(data.password)),
+            "INSERT INTO users (login, password_hash, role) VALUES (%s, %s, 'admin')",
+            (data.login.casefold(), password_hasher.hash(data.password)),
         )
 
 
@@ -27,8 +27,8 @@ def seed():
             ("expired", "vip_user", "active"), ("blocked", "vip_user", "blocked"),
         ):
             row = db.execute(
-                """INSERT INTO users (email, password_hash, role, status)
-                   VALUES (%s, %s, %s, %s) ON CONFLICT (email) DO NOTHING RETURNING id""",
+                """INSERT INTO users (login, password_hash, role, status)
+                   VALUES (%s, %s, %s, %s) ON CONFLICT (login) DO NOTHING RETURNING id""",
                 (f"{name}@vpn.test", password_hash, role, status),
             ).fetchone()
             if row and name in ("vip", "expired"):
@@ -53,7 +53,7 @@ def seed():
         marker = base64.b64encode(hashlib.sha256(b"development-only device placeholder").digest()).decode()
         device = db.execute(
             """INSERT INTO devices (user_id, device_name, platform, public_key)
-               SELECT id, 'Test laptop', 'linux', %s FROM users WHERE email = 'vip@vpn.test'
+               SELECT id, 'Test laptop', 'linux', %s FROM users WHERE login = 'vip@vpn.test'
                ON CONFLICT (public_key) DO NOTHING RETURNING id, user_id""",
             (marker,),
         ).fetchone()
@@ -71,12 +71,12 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("seed")
     admin = commands.add_parser("create-admin")
-    admin.add_argument("email")
+    admin.add_argument("login")
     args = parser.parse_args()
     if args.command == "seed":
         seed()
     else:
-        create_admin(args.email)
+        create_admin(args.login)
 
 
 if __name__ == "__main__":

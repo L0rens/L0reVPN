@@ -7,7 +7,7 @@ using Org.BouncyCastle.Security;
 
 namespace LoreVpn.Core;
 
-public sealed record Account(Guid Id, string Email);
+public sealed record Account(Guid Id, string Login);
 public sealed record VpnSubscription(string Status, DateTimeOffset? ExpiresAt)
 {
     public bool Active => Status == "active";

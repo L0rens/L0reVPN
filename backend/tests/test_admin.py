@@ -19,9 +19,9 @@ class Administration(unittest.TestCase):
         cls.admin = cls.login("admin@vpn.test", "dev-only-vpn-password")
 
     @classmethod
-    def login(cls, email, password):
+    def login(cls, login, password):
         response = cls.client.post(
-            "/auth/login", json={"email": email, "password": password}, headers=cls.source,
+            "/auth/login", json={"login": login, "password": password}, headers=cls.source,
         )
         return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
@@ -31,11 +31,11 @@ class Administration(unittest.TestCase):
         return response.json() if response.content else None
 
     def test_role_vip_peer_revocation_and_block(self):
-        email = f"operator-test-{uuid4().hex}@vpn.test"
+        login = f"operator-test-{uuid4().hex}"
         password = "dev-only-new-user-password"
-        user = self.call("POST", "/admin/users", {"email": email, "password": password}, status=201)
+        user = self.call("POST", "/admin/users", {"login": login, "password": password}, status=201)
         user_id = user["id"]
-        auth = self.login(email, password)
+        auth = self.login(login, password)
         self.call("GET", "/admin/users", headers=auth, status=403)
         self.call("GET", "/servers", headers=auth, status=403)
         date = datetime.now(timezone.utc)

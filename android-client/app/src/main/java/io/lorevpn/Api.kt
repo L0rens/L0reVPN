@@ -30,8 +30,8 @@ internal class Api(
     private val credential = "refresh:${origin}"
 
     @Synchronized
-    fun login(email: String, password: String) {
-        save(send("auth/login", obj("email" to email, "password" to password)) as JSONObject)
+    fun login(login: String, password: String) {
+        save(send("auth/login", obj("login" to login, "password" to password)) as JSONObject)
     }
 
     @Synchronized
@@ -69,8 +69,6 @@ internal class Api(
             return send(path, data, method, access, clientSession)
         }
     }
-
-    fun public(path: String, data: JSONObject) = send(path, data)
 
     private fun save(result: JSONObject) {
         vault.write(credential, result.getString("refresh_token"))

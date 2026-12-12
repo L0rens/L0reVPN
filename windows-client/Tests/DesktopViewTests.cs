@@ -33,9 +33,10 @@ public sealed class DesktopViewTests
         var window = new MainWindow(controller);
         Assert.Equal("L0reVPN", window.Title);
         var fields = window.GetLogicalDescendants().OfType<TextBox>().ToList();
-        Assert.Contains(fields, field => field.Watermark == "https://…/api");
+        Assert.Contains(fields, field => field.Watermark == "Логин");
         Assert.Contains(fields, field => field.PasswordChar != '\0');
-        Assert.Contains(window.GetLogicalDescendants().OfType<Button>(), button => Equals(button.Content, "Войти"));
+        Assert.Equal(string.IsNullOrWhiteSpace(Settings.ConfiguredOrigin) ? 3 : 2, fields.Count);
+        Assert.Equal("Войти", Assert.Single(window.GetLogicalDescendants().OfType<Button>()).Content);
     }
 
     private sealed class MemorySecrets : ISecretStore

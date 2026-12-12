@@ -12,10 +12,12 @@ internal static class Settings
     internal static string Data { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "L0reVPN");
 
-    internal static string Origin =>
-        File.Exists(Path.Combine(Data, "origin")) ? File.ReadAllText(Path.Combine(Data, "origin")) :
+    internal static string ConfiguredOrigin =>
         Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>()
             .FirstOrDefault(metadata => metadata.Key == "L0reVpn.ApiUrl")?.Value ?? "";
+
+    internal static string Origin => !string.IsNullOrWhiteSpace(ConfiguredOrigin) ? ConfiguredOrigin :
+        File.Exists(Path.Combine(Data, "origin")) ? File.ReadAllText(Path.Combine(Data, "origin")) : "";
 
     internal static void SaveOrigin(string value)
     {

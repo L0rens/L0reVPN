@@ -111,8 +111,8 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
     var screen by rememberSaveable { mutableStateOf("home") }
     var selectedDetails by rememberSaveable { mutableStateOf<String?>(null) }
     var legal by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(state.email) {
-        if (state.email == null) screen = "home"
+    LaunchedEffect(state.login) {
+        if (state.login == null) screen = "home"
         else while (true) {
             delay(60_000)
             controller.refresh()
@@ -147,7 +147,7 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
                     Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text("L0reVPN", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
-                if (state.email != null) IconButton(onClick = { screen = if (screen == "settings") "home" else "settings" }) {
+                if (state.login != null) IconButton(onClick = { screen = if (screen == "settings") "home" else "settings" }) {
                     Icon(Icons.Default.Settings, contentDescription = "Настройки")
                 }
             }
@@ -156,11 +156,11 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
         val content = Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp)
         when {
             state.loading -> Box(content, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            state.email == null -> AuthScreen(content, state, controller)
+            state.login == null -> AuthScreen(content, state, controller)
             screen == "settings" -> LazyColumn(content, verticalArrangement = Arrangement.spacedBy(11.dp)) {
                 item {
                     Text("Настройки", style = MaterialTheme.typography.headlineMedium)
-                    Text(state.email, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(state.login, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 item { OutlinedButton(onClick = { controller.devices(); screen = "devices" }) { Text("Устройства") } }
                 item { OutlinedButton(onClick = notifications) { Text("Уведомления") } }
@@ -194,50 +194,25 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
 
 @Composable
 private fun AuthScreen(modifier: Modifier, state: VpnState, controller: VpnController) {
-    var mode by rememberSaveable { mutableStateOf("login") }
     var address by rememberSaveable { mutableStateOf(controller.address) }
-    var email by rememberSaveable { mutableStateOf("") }
+    var login by rememberSaveable { mutableStateOf("") }
     var password by androidx.compose.runtime.remember { mutableStateOf("") }
-    var reset by androidx.compose.runtime.remember { mutableStateOf("") }
-    var showAddress by rememberSaveable { mutableStateOf(address.isBlank()) }
-    val title = when (mode) {
-        "register" -> "Регистрация"
-        "forgot" -> "Сброс пароля"
-        "reset" -> "Новый пароль"
-        else -> "Вход"
-    }
     LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { Spacer(Modifier.height(20.dp)); Text(title, style = MaterialTheme.typography.headlineLarge) }
+        item { Spacer(Modifier.height(20.dp)); Text("Вход", style = MaterialTheme.typography.headlineLarge) }
         item { Feedback(state) }
-        if (showAddress) item {
+        if (BuildConfig.API_URL.isBlank()) item {
             Input(address, { address = it }, "Адрес API (HTTPS)", KeyboardType.Uri)
-        } else item {
-            TextButton(onClick = { showAddress = true }) { Text("Изменить адрес API") }
         }
-        if (mode != "reset") item { Input(email, { email = it }, "Email", KeyboardType.Email) }
-        if (mode == "reset") item { Input(reset, { reset = it }, "Код восстановления", KeyboardType.Text) }
-        if (mode != "forgot") item {
+        item { Input(login, { login = it }, "Логин", KeyboardType.Text) }
+        item {
             OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Пароль") },
                 singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
         }
         item {
-            Button(onClick = { controller.authenticate(address, email, password, mode, reset) },
-                enabled = address.isNotBlank() && (if (mode == "reset") reset.isNotBlank() else email.isNotBlank()) &&
-                    (mode == "forgot" || password.isNotBlank()), modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                Text(when (mode) { "register" -> "Создать аккаунт"; "forgot" -> "Получить код"; "reset" -> "Сменить пароль"; else -> "Войти" })
-            }
-        }
-        item {
-            if (mode == "login") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { mode = "register" }) { Text("Регистрация") }
-                    TextButton(onClick = { mode = "forgot" }) { Text("Забыли пароль?") }
-                }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { mode = "login"; password = "" }) { Text("Назад ко входу") }
-                    if (mode == "forgot") TextButton(onClick = { mode = "reset" }) { Text("Ввести код") }
-                }
+            Button(onClick = { controller.authenticate(address, login, password) },
+                enabled = address.isNotBlank() && login.isNotBlank() && password.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Text("Войти")
             }
         }
     }
@@ -252,7 +227,6 @@ private fun Input(value: String, onChange: (String) -> Unit, label: String, keyb
 @Composable
 private fun Feedback(state: VpnState) {
     if (state.error != null) Text(state.error, color = MaterialTheme.colorScheme.error)
-    if (state.notice != null) Text(state.notice, color = MaterialTheme.colorScheme.primary)
 }
 
 private fun nodeDetails(node: Node): String =

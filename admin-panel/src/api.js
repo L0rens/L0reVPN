@@ -3,9 +3,9 @@ let refreshing;
 const prefix = '/api';
 
 const messages = {
-  authentication_required: 'Проверьте почту и пароль или войдите заново.',
+  authentication_required: 'Проверьте логин и пароль или войдите заново.',
   admin_required: 'Доступ к панели есть только у администратора.',
-  email_in_use: 'Этот email уже используется.',
+  login_in_use: 'Этот логин уже используется.',
   server_key_in_use: 'Такой публичный ключ уже используется.',
   invalid_input: 'Проверьте введённые данные.',
   rate_limit: 'Слишком много запросов. Повторите через минуту.',
@@ -27,8 +27,8 @@ async function send(path, method = 'GET', body, token) {
   return result;
 }
 
-export async function login(email, password) {
-  session = await send('/auth/login', 'POST', { email, password });
+export async function login(login, password) {
+  session = await send('/auth/login', 'POST', { login, password });
   const account = await api('/me');
   if (account.role !== 'admin') {
     await logout();

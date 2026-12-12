@@ -24,22 +24,12 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         if (await api.RestoreAsync(ct)) await LoadAccountAsync(ct);
     }, ct);
 
-    public Task LoginAsync(string address, string email, string password, bool register, CancellationToken ct) => RunAsync(async () =>
+    public Task LoginAsync(string address, string login, string password, CancellationToken ct) => RunAsync(async () =>
     {
         var parsed = VpnApi.ParseOrigin(address) ?? throw new ApiFailure(422, "invalid_api_origin");
         api = new VpnApi(parsed, secrets, http);
-        if (register) await api.PublicAsync("auth/register", new { email, password }, ct);
-        await api.LoginAsync(email, password, ct);
+        await api.LoginAsync(login, password, ct);
         await LoadAccountAsync(ct);
-    }, ct);
-
-    public Task RecoverAsync(string address, string email, string token, string password, CancellationToken ct) => RunAsync(async () =>
-    {
-        var parsed = VpnApi.ParseOrigin(address) ?? throw new ApiFailure(422, "invalid_api_origin");
-        var visitor = new VpnApi(parsed, secrets, http);
-        if (token.Length == 0) await visitor.PublicAsync("auth/forgot-password", new { email }, ct);
-        else await visitor.PublicAsync("auth/reset-password", new { resetToken = token, password }, ct);
-        Publish(current with { Message = token.Length == 0 ? "Если аккаунт существует, код будет отправлен на email." : "Пароль обновлён." });
     }, ct);
 
     public Task RefreshAsync(CancellationToken ct) => RunAsync(() => LoadCatalogAsync(ct), ct);
@@ -229,7 +219,6 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                     {
                         "invalid_api_origin" => "Укажите адрес API с https://.",
                         "invalid_input" => "Проверьте введённые данные.",
-                        "email_in_use" => "Этот email уже используется.",
                         "server_unavailable" => "Сервер недоступен. Выберите другой.",
                         "rate_limit" => "Слишком много запросов. Повторите через минуту.",
                         "device_revoked" or "device_registration_denied" or "peer_revoked" or "peer_unavailable" =>

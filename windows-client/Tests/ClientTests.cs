@@ -48,7 +48,7 @@ public sealed class ClientTests
         var store = new TestSecrets();
         var server = new MockApi();
         var client = new VpnController(store, tunnel, new HttpClient(server));
-        await client.LoginAsync("https://api.vpn.test", "a@vpn.test", "development-only", false, default);
+        await client.LoginAsync("https://api.vpn.test", "test-member", "development-only", default);
         await client.ConnectAsync(ServerId, default);
         Assert.Equal(VpnStage.Connected, client.Current.Stage);
         Assert.Contains(tunnel.Requests, request => request.Action == "up" && request.Lease!.Endpoint == server.Endpoint);
@@ -96,7 +96,7 @@ public sealed class ClientTests
             object payload = path switch
             {
                 "/api/auth/login" => new { AccessToken = "access", RefreshToken = "refresh" },
-                "/api/me" => new Account(AccountId, "a@vpn.test"),
+                "/api/me" => new Account(AccountId, "test-member"),
                 "/api/me/subscription" => new VpnSubscription(Status, DateTimeOffset.UtcNow.AddDays(1)),
                 "/api/servers" => new VpnNode[] { new(ServerId, "Test", "LT", "Vilnius", "online", 2, 1) },
                 "/api/devices/register" => new ClientDevice(DeviceId, "Test", null),

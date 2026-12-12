@@ -27,8 +27,8 @@ public sealed class VpnApi(Uri origin, ISecretStore secrets, HttpClient http)
         return new UriBuilder(url) { Path = "/api/" }.Uri;
     }
 
-    public async Task LoginAsync(string email, string password, CancellationToken ct) =>
-        Save(await RequestAsync<Credentials>(HttpMethod.Post, "auth/login", new { email, password }, ct));
+    public async Task LoginAsync(string login, string password, CancellationToken ct) =>
+        Save(await RequestAsync<Credentials>(HttpMethod.Post, "auth/login", new { login, password }, ct));
 
     public async Task<bool> RestoreAsync(CancellationToken ct)
     {
@@ -44,9 +44,6 @@ public sealed class VpnApi(Uri origin, ISecretStore secrets, HttpClient http)
             return false;
         }
     }
-
-    public async Task PublicAsync(string path, object payload, CancellationToken ct) =>
-        await RequestAsync<JsonElement>(HttpMethod.Post, path, payload, ct);
 
     public Task<Account> AccountAsync(CancellationToken ct) => AuthorizedAsync<Account>(HttpMethod.Get, "me", null, ct);
     public Task<VpnSubscription> SubscriptionAsync(CancellationToken ct) =>

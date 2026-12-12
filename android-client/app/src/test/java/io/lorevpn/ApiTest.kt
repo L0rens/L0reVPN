@@ -6,6 +6,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -26,8 +27,12 @@ class ApiTest {
                 .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager).build()
             val api = Api(store, server.url("/api/"), client)
             server.enqueue(MockResponse().setBody("""{"access_token":"first","refresh_token":"refresh-one"}"""))
-            api.login("member@vpn.test", "development-only-password")
-            assertEquals("/api/auth/login", server.takeRequest().path)
+            api.login("test-member", "development-only-password")
+            val login = server.takeRequest()
+            assertEquals("/api/auth/login", login.path)
+            val credentials = JSONObject(login.body.readUtf8())
+            assertEquals("test-member", credentials.getString("login"))
+            assertFalse(credentials.has("email"))
             assertEquals(listOf("refresh-one"), records.values.toList())
 
             server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"authentication_required"}"""))

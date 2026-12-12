@@ -41,7 +41,7 @@ internal class VpnController(private val app: Application) {
     private val backend by lazy { GoBackend(app) }
     private val stateFlow = MutableStateFlow(VpnState())
     val state = stateFlow.asStateFlow()
-    val address: String get() = preferences.getString("origin", null) ?: BuildConfig.API_URL
+    val address: String get() = BuildConfig.API_URL.ifBlank { preferences.getString("origin", "").orEmpty() }
     private var api: Api? = null
     private var account: String? = null
     private var active: Lease? = null
@@ -81,7 +81,7 @@ internal class VpnController(private val app: Application) {
 
     private fun submit(work: suspend () -> Unit) = scope.launch {
         exclusive.withLock {
-            stateFlow.update { it.copy(error = null, notice = null) }
+            stateFlow.update { it.copy(error = null) }
             try {
                 work()
             } catch (cancelled: CancellationException) {
@@ -94,28 +94,11 @@ internal class VpnController(private val app: Application) {
 
     private fun api() = api ?: throw ApiFailure(401, "authentication_required")
 
-    fun authenticate(url: String, email: String, password: String, action: String, resetCode: String = "") = submit {
+    fun authenticate(url: String, login: String, password: String) = submit {
         val origin = apiOrigin(url) ?: throw ApiFailure(422, "invalid_api_origin")
         val service = Api(vault, origin)
-        preferences.edit().putString("origin", origin.toString()).apply()
-        val credentials = obj("email" to email, "password" to password)
-        when (action) {
-            "register" -> {
-                service.public("auth/register", credentials)
-                service.login(email, password)
-            }
-            "forgot" -> {
-                service.public("auth/forgot-password", obj("email" to email))
-                stateFlow.update { it.copy(notice = "Если аккаунт существует, код будет отправлен на email.") }
-                return@submit
-            }
-            "reset" -> {
-                service.public("auth/reset-password", obj("reset_token" to resetCode.trim(), "password" to password))
-                stateFlow.update { it.copy(notice = "Пароль обновлён. Теперь можно войти.") }
-                return@submit
-            }
-            else -> service.login(email, password)
-        }
+        service.login(login, password)
+        if (BuildConfig.API_URL.isBlank()) preferences.edit().putString("origin", origin.toString()).apply()
         api = service
         loadAccount()
     }
@@ -123,7 +106,7 @@ internal class VpnController(private val app: Application) {
     private fun loadAccount() {
         val info = api().authorized("me") as JSONObject
         account = info.getString("id")
-        stateFlow.update { it.copy(email = info.getString("email"), stage = Stage.Disconnected) }
+        stateFlow.update { it.copy(login = info.getString("login"), stage = Stage.Disconnected) }
         loadCatalog()
     }
 
@@ -328,7 +311,7 @@ internal class VpnController(private val app: Application) {
                 selected = null, stage = Stage.SubscriptionExpired, error = null) }
             return
         }
-        if (apiFailure?.code == 401 && state.value.email != null) {
+        if (apiFailure?.code == 401 && state.value.login != null) {
             stopActive()
             api?.clear()
             account = null
@@ -337,10 +320,8 @@ internal class VpnController(private val app: Application) {
         }
         val message = when (detail) {
             "invalid_api_origin" -> "Укажите адрес API с https://."
-            "authentication_required" -> "Проверьте email и пароль."
-            "email_in_use" -> "Этот email уже используется."
+            "authentication_required" -> "Проверьте логин и пароль."
             "invalid_input" -> "Проверьте введённые данные."
-            "invalid_reset_token" -> "Код восстановления неверен или истёк."
             "device_revoked", "device_registration_denied", "peer_revoked", "peer_unavailable" -> "Доступ устройства отозван или сеанс закончился."
             "rate_limit" -> "Слишком много запросов. Повторите через минуту."
             "server_unavailable", "server_not_found" -> "Сервер недоступен. Выберите другой или повторите позже."
@@ -348,7 +329,7 @@ internal class VpnController(private val app: Application) {
         }
         stateFlow.update {
             it.copy(error = message, stage = when {
-                it.email == null -> Stage.AuthenticationRequired
+                it.login == null -> Stage.AuthenticationRequired
                 it.stage == Stage.Connected && active != null -> Stage.Connected
                 apiFailure?.code == 503 -> Stage.ServerUnavailable
                 else -> Stage.Error

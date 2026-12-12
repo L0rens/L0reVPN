@@ -23,7 +23,7 @@ class VPN(unittest.TestCase):
     def login(cls, name):
         response = cls.client.post(
             "/auth/login", headers=cls.ip,
-            json={"email": f"{name}@vpn.test", "password": "dev-only-vpn-password"},
+            json={"login": f"{name}@vpn.test", "password": "dev-only-vpn-password"},
         )
         return {"Authorization": f"Bearer {response.json()['access_token']}"}
 

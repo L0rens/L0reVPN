@@ -16,10 +16,13 @@ class Maintenance(unittest.TestCase):
     def test_expired_vip_revokes_an_existing_peer(self):
         seed()
         api = TestClient(app)
-        email = f"expiry-{uuid4().hex}@vpn.test"
-        credentials = {"email": email, "password": "dev-only-test-password"}
+        identifier = f"expiry-{uuid4().hex}"
+        credentials = {"login": identifier, "password": "dev-only-test-password"}
         source = {"X-VPN-Client-IP": str(uuid4())}
-        user = api.post("/auth/register", json=credentials, headers=source).json()
+        admin = api.post("/auth/login", json={
+            "login": "admin@vpn.test", "password": "dev-only-vpn-password",
+        }, headers=source).json()["access_token"]
+        user = api.post("/admin/users", json=credentials, headers={"Authorization": f"Bearer {admin}"}).json()
         token = api.post("/auth/login", json=credentials, headers=source).json()["access_token"]
         auth = {"Authorization": f"Bearer {token}"}
         with connect() as db:
