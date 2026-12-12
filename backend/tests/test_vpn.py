@@ -53,6 +53,38 @@ class VPN(unittest.TestCase):
             "public_key": base64.b64encode(os.urandom(32)).decode(),
         }, headers=self.expired, status=403)
 
+    def test_catalog_counts_established_accounts_once_per_server(self):
+        server = next(row for row in self.call("GET", "/servers") if row["country"] == "LT")
+        route = f"/servers/{server['id']}"
+        devices = [self.new_device()["id"] for _ in range(3)]
+        try:
+            for device in devices:
+                self.provision(device, server["id"])
+            self.assertEqual(self.call("GET", route)["connected_users"], 0)
+            with connect() as db:
+                db.execute(
+                    """UPDATE server_peers SET last_handshake_at = now()
+                       WHERE server_id = %s AND device_id = ANY(%s::uuid[])""",
+                    (server["id"], devices[:2]),
+                )
+                db.execute(
+                    "UPDATE server_peers SET last_handshake_at = now() - interval '4 minutes' WHERE device_id = %s",
+                    (devices[2],),
+                )
+            listed = next(row for row in self.call("GET", "/servers") if row["id"] == server["id"])
+            self.assertEqual(listed["connected_users"], 1)
+            self.assertEqual(self.call("GET", route)["connected_users"], 1)
+            with connect() as db:
+                db.execute(
+                    "UPDATE server_peers SET lease_expires_at = now() WHERE device_id = ANY(%s::uuid[])",
+                    (devices[:2],),
+                )
+            self.provision(devices[0], server["id"])
+            self.assertEqual(self.call("GET", route)["connected_users"], 0)
+        finally:
+            for device in devices:
+                self.call("DELETE", f"/me/devices/{device}", status=204)
+
     def test_switch_address_change_and_revoke(self):
         servers = self.call("GET", "/servers")
         first = next(server for server in servers if server["country"] == "LT")

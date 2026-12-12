@@ -38,10 +38,12 @@ class ApiTest {
             server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"authentication_required"}"""))
             server.enqueue(MockResponse().setBody("""{"access_token":"second","refresh_token":"refresh-two"}"""))
             server.enqueue(MockResponse().setBody("""[
-                {"id":"lt", "name":"Test", "country":"LT", "city":"Vilnius", "status":"online", "ping_ms":9,"load_percent":14}
+                {"id":"lt", "name":"Test", "country":"LT", "city":"Vilnius", "status":"online", "ping_ms":9,"load_percent":14,"connected_users":0}
             ]"""))
             val result = api.authorized("servers") as JSONArray
-            assertEquals("LT", Node.from(result.getJSONObject(0)).country)
+            val node = Node.from(result.getJSONObject(0))
+            assertEquals("LT", node.country)
+            assertEquals(0, node.connectedUsers)
             assertEquals("Bearer first", server.takeRequest().getHeader("Authorization"))
             val refresh = server.takeRequest()
             assertEquals("/api/auth/refresh", refresh.path)

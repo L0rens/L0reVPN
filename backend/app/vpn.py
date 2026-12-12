@@ -17,6 +17,19 @@ from .security import CurrentUser, client_address, clock, digest, rate_limit, re
 
 router = APIRouter()
 
+CATALOG_FIELDS = f"""{SERVER_FIELDS},
+    CASE WHEN vpn_servers.status = 'online' THEN (
+        SELECT count(DISTINCT d.user_id)
+        FROM server_peers p
+        JOIN devices d ON d.id = p.device_id
+        JOIN users u ON u.id = d.user_id
+        JOIN subscriptions s ON s.user_id = u.id
+        WHERE p.server_id = vpn_servers.id AND p.status = 'active'
+          AND p.lease_expires_at > now() AND p.last_handshake_at > now() - interval '3 minutes'
+          AND d.revoked_at IS NULL AND u.status = 'active' AND s.status = 'active'
+          AND s.starts_at <= now() AND s.expires_at > now()
+    ) END AS connected_users"""
+
 
 class DeviceInput(Input):
     device_name: Annotated[str, Field(min_length=1, max_length=100, pattern=r"[^\x00-\x1f]+")]
@@ -52,7 +65,7 @@ def lock_user(db, user_id):
 
 def public_server(db, server_id):
     row = db.execute(
-        f"SELECT {SERVER_FIELDS} FROM vpn_servers WHERE id = %s AND is_active AND deleted_at IS NULL",
+        f"SELECT {CATALOG_FIELDS} FROM vpn_servers WHERE id = %s AND is_active AND deleted_at IS NULL",
         (server_id,),
     ).fetchone()
     if not row:
@@ -65,7 +78,7 @@ def list_servers(user: CurrentUser):
     with connect() as db:
         require_vip(db, user["id"])
         return db.execute(
-            f"""SELECT {SERVER_FIELDS} FROM vpn_servers
+            f"""SELECT {CATALOG_FIELDS} FROM vpn_servers
                 WHERE is_active AND deleted_at IS NULL AND status <> 'disabled' ORDER BY country, city, name"""
         ).fetchall()
 
@@ -184,7 +197,9 @@ def provision(device_id: UUID, data: Provision, user: CurrentUser, response: Res
                 raise HTTPException(403, "peer_revoked")
             peer_id = existing["id"]
             db.execute(
-                """UPDATE server_peers SET lease_expires_at = %s, status = 'active', revoked_at = NULL
+                """UPDATE server_peers SET lease_expires_at = %s, status = 'active', revoked_at = NULL,
+                          last_handshake_at = CASE WHEN status = 'active' AND lease_expires_at > now()
+                                                   THEN last_handshake_at END
                    WHERE id = %s""",
                 (lease, peer_id),
             )

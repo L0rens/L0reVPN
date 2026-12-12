@@ -11,12 +11,13 @@ internal enum class Stage {
 
 internal data class Node(
     val id: String, val name: String, val country: String, val city: String,
-    val status: String, val ping: Int?, val load: Int?,
+    val status: String, val ping: Int?, val load: Int?, val connectedUsers: Int? = null,
 ) {
     companion object {
         fun from(json: JSONObject) = Node(json.getString("id"), json.getString("name"),
             json.getString("country"), json.getString("city"), json.getString("status"),
-            json.optInt("ping_ms", -1).takeIf { it >= 0 }, json.optInt("load_percent", -1).takeIf { it >= 0 })
+            json.optInt("ping_ms", -1).takeIf { it >= 0 }, json.optInt("load_percent", -1).takeIf { it >= 0 },
+            json.optInt("connected_users", -1).takeIf { it >= 0 })
     }
 }
 

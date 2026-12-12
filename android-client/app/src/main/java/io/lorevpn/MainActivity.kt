@@ -120,7 +120,7 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
     LaunchedEffect(state.login) {
         if (state.login == null) screen = "home"
         else while (true) {
-            delay(60_000)
+            delay(30_000)
             controller.refresh()
         }
     }
@@ -260,7 +260,8 @@ private fun Feedback(state: VpnState) {
 }
 
 private fun nodeDetails(node: Node): String =
-    "${node.city}, ${node.country} · ${node.ping?.let { "$it мс" } ?: "—"} · ${node.load?.let { "$it%" } ?: "—"}"
+    "${node.city}, ${node.country} · ${node.ping?.let { "$it мс" } ?: "—"}\n" +
+        "Нагрузка: ${node.load?.let { "$it%" } ?: "—"} · Пользователи: ${node.connectedUsers ?: "—"}"
 
 @Composable
 private fun Home(modifier: Modifier, state: VpnState, controller: VpnController, connect: () -> Unit, details: (String) -> Unit) {
@@ -320,7 +321,7 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
                 colors = CardDefaults.cardColors(containerColor = if (node.id == state.selected) Color(0xFF343D38) else MaterialTheme.colorScheme.surface)) {
                 Row(Modifier.fillMaxWidth().padding(15.dp), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(node.name, fontWeight = FontWeight.SemiBold)
                         Text(nodeDetails(node), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

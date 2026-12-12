@@ -5,7 +5,6 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
     private readonly SemaphoreSlim guard = new(1, 1);
     private VpnApi? api;
     private ClientLease? connected;
-    private int refreshTick;
     private ClientView current = new();
 
     public ClientView Current => current;
@@ -76,7 +75,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         var lease = connected;
         if (lease is null)
         {
-            if (++refreshTick % 6 == 0) await LoadCatalogAsync(ct);
+            await LoadCatalogAsync(ct);
             return;
         }
 
@@ -87,12 +86,12 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             {
                 await DropAsync(ct);
                 await AttemptAsync(lease.ServerId, true, ct);
+                return;
             }
             else
             {
                 await broker.SendAsync(new("renew", ExpiresAt: response.LeaseExpiresAt), ct);
                 connected = lease with { LeaseExpiresAt = response.LeaseExpiresAt };
-                if (++refreshTick % 3 == 0) await LoadCatalogAsync(ct);
             }
         }
         catch (ApiFailure failure) when (failure.Code is 401 or 403 or 409)
@@ -105,7 +104,9 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         {
             await DropAsync(ct);
             await AttemptAsync(lease.ServerId, true, ct);
+            return;
         }
+        await LoadCatalogAsync(ct);
     }, ct);
 
     private VpnApi Api() => api ?? throw new ApiFailure(401, "authentication_required");

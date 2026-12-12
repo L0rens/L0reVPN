@@ -237,8 +237,10 @@ internal sealed class MainWindow : Window
             row.Children.Add(Label(node.Name + (selected == node.Id ? "   ✓" : ""), 17, TextColor, true));
             var ping = node.PingMs.HasValue ? $"{node.PingMs} мс" : "—";
             var load = node.LoadPercent.HasValue ? $"{node.LoadPercent}%" : "—";
-            row.Children.Add(Label($"{node.City}, {node.Country}   ·   {ping}   ·   {load}" +
+            row.Children.Add(Label($"{node.City}, {node.Country}   ·   {ping}" +
                 (online ? "" : "   ·   Недоступен"), 13, Muted));
+            var users = node.ConnectedUsers?.ToString() ?? "—";
+            row.Children.Add(Label($"Нагрузка: {load}   ·   Пользователи: {users}", 13, Muted));
             var item = Button(row, async () =>
             {
                 if (!online || selected == node.Id) return;

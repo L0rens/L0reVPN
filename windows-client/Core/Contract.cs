@@ -12,7 +12,8 @@ public sealed record VpnSubscription(string Status, DateTimeOffset? ExpiresAt)
 {
     public bool Active => Status == "active";
 }
-public sealed record VpnNode(Guid Id, string Name, string Country, string City, string Status, int? PingMs, int? LoadPercent);
+public sealed record VpnNode(Guid Id, string Name, string Country, string City, string Status, int? PingMs,
+    int? LoadPercent, int? ConnectedUsers = null);
 public sealed record ClientDevice(Guid Id, string DeviceName, DateTimeOffset? RevokedAt);
 public sealed record ClientLease(
     Guid ServerId, Guid DeviceId, string Endpoint, string ServerPublicKey,
