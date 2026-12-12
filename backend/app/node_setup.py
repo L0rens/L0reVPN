@@ -1,0 +1,323 @@
+"""Enroll WireGuard nodes using verified SSH credentials from the bot."""
+import base64
+import hashlib
+import hmac
+import io
+import ipaddress
+import json
+import os
+import re
+import select
+import shlex
+import socket
+import socketserver
+import tarfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from uuid import UUID
+
+import paramiko
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+
+class SetupFailure(Exception):
+    pass
+
+
+@dataclass
+class Enrollment:
+    expires: float
+    values: list[str] = field(default_factory=list)
+
+
+QUESTIONS = (
+    "Публичный IPv4 сервера, например 31.56.177.110.",
+    "SSH-логин (root или пользователь с беспарольным sudo).",
+    "Отпечаток SSH ED25519 из панели хостинга или из команды ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. Пришли значение SHA256:…",
+    "SSH-пароль. Бот удалит это сообщение после получения.",
+    "Как назвать сервер в приложении?",
+    "Где расположен сервер? Пришли код страны и город через пробел, например LT Vilnius.",
+)
+
+
+def parse_answer(step, value):
+    if step == 3:
+        if not value or len(value) > 1024 or any(c in value for c in '\x00\r\n'):
+            raise ValueError
+        return value
+    value = value.strip()
+    if step == 0:
+        address = ipaddress.IPv4Address(value)
+        if not address.is_global or address.is_multicast:
+            raise ValueError
+        return str(address)
+    if step == 1 and not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', value):
+        raise ValueError
+    if step == 2 and not re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', value):
+        raise ValueError
+    if step == 4 and (not 1 <= len(value) <= 100 or not value.isprintable()):
+        raise ValueError
+    if step == 5:
+        country, _, city = value.partition(' ')
+        if not re.fullmatch(r'[A-Z]{2}', country.upper()) or not 1 <= len(city.strip()) <= 100 or not city.isprintable():
+            raise ValueError
+        return f'{country.upper()} {city.strip()}'
+    return value
+
+
+class EnrollmentFlow:
+    def __init__(self, installer, telegram):
+        self.installer = installer
+        self.telegram = telegram
+        self.drafts = {}
+
+    def expire(self):
+        now = time.monotonic()
+        for uid, draft in list(self.drafts.items()):
+            if draft.expires <= now:
+                self.drafts.pop(uid)
+
+    def handle(self, user_id, message):
+        value = message['text']
+        command = value.split(maxsplit=1)[0].split('@', 1)[0].lower() if value.strip() else ''
+        now = time.monotonic()
+        self.expire()
+        if command == '/addserver':
+            if self.installer.busy.locked():
+                return 'Сейчас уже идёт установка узла.'
+            self.drafts[user_id] = Enrollment(now + 600)
+            return QUESTIONS[0]
+        if command == '/cancel':
+            if self.drafts.pop(user_id, None):
+                return 'Ввод данных отменён.'
+            return 'Активного ввода данных нет.'
+        if user_id not in self.drafts or command in ('/start', '/help', '/whoami'):
+            return None
+        draft = self.drafts[user_id]
+        step = len(draft.values)
+        if step == 3:
+            try:
+                self.telegram.delete(user_id, message['message_id'])
+            except Exception:
+                self.drafts.pop(user_id, None)
+                return 'Не удалось удалить сообщение с паролем. Удали его вручную и начни заново через /addserver.'
+        try:
+            draft.values.append(parse_answer(step, value))
+        except ValueError:
+            return 'Проверь формат. ' + QUESTIONS[step]
+        draft.expires = now + (300 if step >= 3 else 600)
+        if len(draft.values) < len(QUESTIONS):
+            return QUESTIONS[step + 1]
+        del self.drafts[user_id]
+        if not self.installer.start(user_id, draft.values, self.telegram):
+            return 'Сейчас уже идёт установка узла. Запусти /addserver позже.'
+        return 'Устанавливаю WireGuard. Это может занять несколько минут.'
+
+
+def open_ssh(address, fingerprint, timeout):
+    transport = paramiko.Transport(socket.create_connection((address, 22), timeout=timeout))
+    transport.get_security_options().key_types = ('ssh-ed25519',)
+    try:
+        transport.start_client(timeout=timeout)
+        key = transport.get_remote_server_key()
+        observed = 'SHA256:' + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('=')
+        if not hmac.compare_digest(observed, fingerprint):
+            raise SetupFailure('SSH-отпечаток не совпадает. Сверь его с панелью VPS.')
+        return transport
+    except BaseException:
+        transport.close()
+        raise
+
+
+def remote_install(transport, archive, username, pool, relay_key):
+    with transport.open_session(timeout=10) as channel:
+        channel.settimeout(10)
+        channel.exec_command('bash -se' if username == 'root' else 'sudo -n bash -se')
+        encoded = base64.b64encode(archive).decode()
+        install = Path(__file__).with_name('node_remote.sh').read_text(encoding='utf-8')
+        header = f'POOL={pool}\nRELAY_KEY={shlex.quote(relay_key)}\nNODE_ARCHIVE={encoded}\n'
+        channel.sendall((header + install).encode())
+        channel.shutdown_write()
+        deadline = time.monotonic() + 900
+        output = bytearray()
+        while not channel.exit_status_ready() or channel.recv_ready() or channel.recv_stderr_ready():
+            if time.monotonic() >= deadline:
+                raise SetupFailure('Установка на VPS превысила 15 минут.')
+            if channel.recv_ready():
+                output.extend(channel.recv(32768))
+                del output[:-65536]
+            if channel.recv_stderr_ready():
+                channel.recv_stderr(32768)
+            if not channel.recv_ready() and not channel.recv_stderr_ready():
+                time.sleep(0.1)
+        if channel.recv_exit_status() != 0:
+            raise SetupFailure('Команда установки завершилась на VPS с ошибкой. Проверь Ubuntu, sudo и доступность apt.')
+    result = re.search(rb'^LOREVPN_RESULT ([A-Za-z0-9+/]{43}=) ([a-f0-9]{64})$', output, re.MULTILINE)
+    if not result:
+        raise SetupFailure('Установка не вернула ключ WireGuard и параметры агента.')
+    return tuple(value.decode() for value in result.groups())
+
+
+class AgentRelay(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+    slots = threading.BoundedSemaphore(8)
+
+    def process_request_thread(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+class RelayConnection(socketserver.BaseRequestHandler):
+    def handle(self):
+        node, private_key = self.server.node, self.server.private_key
+        try:
+            with open_ssh(node['address'], node['fingerprint'], 3) as transport:
+                transport.auth_publickey('lorevpn-link', private_key)
+                with transport.open_session(timeout=3) as channel:
+                    channel.settimeout(4)
+                    channel.exec_command('forward-agent')
+                    self.request.settimeout(4)
+                    inputs = [self.request, channel]
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        readable, _, _ = select.select(inputs, [], [], 4)
+                        if not readable:
+                            break
+                        if self.request in readable:
+                            data = self.request.recv(65536)
+                            if data:
+                                channel.sendall(data)
+                            else:
+                                channel.shutdown_write()
+                                inputs.remove(self.request)
+                        if channel in readable:
+                            data = channel.recv(65536)
+                            if not data:
+                                break
+                            self.request.sendall(data)
+        except (OSError, EOFError, paramiko.SSHException, SetupFailure):
+            pass
+
+
+class Provisioner:
+    def __init__(self, directory, source, admin_factory):
+        self.directory = directory
+        self.registry_path = directory / 'managed-agents.json'
+        self.source = source
+        self.admin_factory = admin_factory
+        self.busy = threading.Lock()
+        self.relays = {}
+        key_path = directory / 'node-relay-key'
+        if not key_path.exists():
+            payload = Ed25519PrivateKey.generate().private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption(),
+            )
+            with os.fdopen(os.open(key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as key_file:
+                key_file.write(payload)
+        self.key = paramiko.Ed25519Key.from_private_key_file(str(key_path))
+        self.nodes = json.loads(self.registry_path.read_text()) if self.registry_path.exists() else {}
+        for node in self.nodes.values():
+            self.relay(node)
+
+    def relay(self, node):
+        path = node['socket']
+        if path in self.relays:
+            self.relays[path].node = node
+            return
+        Path(path).unlink(missing_ok=True)
+        relay = AgentRelay(path, RelayConnection)
+        relay.node, relay.private_key = node, self.key
+        Path(path).chmod(0o600)
+        self.relays[path] = relay
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
+
+    def start(self, user_id, fields, telegram):
+        if not self.busy.acquire(blocking=False):
+            return False
+        threading.Thread(target=self.worker, args=(user_id, fields, telegram), daemon=True).start()
+        return True
+
+    def worker(self, user_id, fields, telegram):
+        try:
+            self.install(fields)
+            reply = 'Узел в сети. Пользователи с VIP увидят его после обновления списка.'
+        except SetupFailure as error:
+            reply = str(error)
+        except paramiko.AuthenticationException:
+            reply = 'SSH отклонил логин или пароль.'
+        except (OSError, EOFError, paramiko.SSHException):
+            reply = 'Не удалось подключиться к SSH. Проверь доступность порта 22.'
+        except Exception:
+            reply = 'Узел не удалось добавить. Проверь доступ API и настройки VPS.'
+        finally:
+            fields.clear()
+            self.busy.release()
+        try:
+            telegram.send(user_id, reply)
+        except Exception:
+            pass
+
+    def install(self, fields):
+        address, username, fingerprint, password, name, location = fields
+        fields[3] = ''
+        country, city = location.split(' ', 1)
+        hostname = address.replace('.', '-') + '.sslip.io'
+        if socket.gethostbyname(hostname) != address:
+            raise SetupFailure('Публичное DNS-имя для этого IP пока недоступно.')
+        with open_ssh(address, fingerprint, 10) as transport:
+            transport.auth_password(username, password, fallback=False)
+            del password
+            with self.admin_factory() as api:
+                server = self.reserve(api, address, hostname, name, country, city)
+                node_id = str(UUID(server['id']))
+                path = f'/servers/{node_id}'
+                buffer = io.BytesIO()
+                with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
+                    for entry in ('setup-ubuntu.sh', 'agent.py', 'systemd'):
+                        archive.add(self.source / entry, arcname=entry)
+                key = f'{self.key.get_name()} {self.key.get_base64()}'
+                public_key, secret = remote_install(transport, buffer.getvalue(), username, int(server['pool_index']), key)
+                node = {'address': address, 'fingerprint': fingerprint, 'secret': secret,
+                        'socket': str(self.directory / f'node-{node_id}.sock')}
+                previous = self.nodes.get(public_key)
+                if previous and previous['socket'] != node['socket']:
+                    raise SetupFailure('Этот ключ WireGuard уже принадлежит другому узлу.')
+                if (server['public_key'], server['name'], server['country'], server['city']) != (public_key, name, country, city):
+                    api.call('PATCH', path, data={'public_key': public_key, 'name': name, 'country': country, 'city': city})
+                updated = {key: value for key, value in self.nodes.items() if value['socket'] != node['socket']}
+                updated[public_key] = node
+                self.relay(node)
+                temp = self.registry_path.with_suffix('.tmp')
+                temp.write_text(json.dumps(updated))
+                temp.chmod(0o600)
+                temp.replace(self.registry_path)
+                self.nodes = updated
+                if not server['is_active']:
+                    api.call('POST', path + '/enable')
+                if api.call('POST', path + '/health-check')['status'] != 'online':
+                    raise SetupFailure('Узел добавлен, но агент пока не вышел в сеть. Проверь /servers.')
+
+    def reserve(self, api, address, hostname, name, country, city):
+        for offset in (0, 100, 200):
+            page = api.call('GET', '/servers', params={'limit': 100, 'offset': offset})
+            for server in page:
+                if server['current_ip'] == address:
+                    if (server['hostname'] != hostname or server['wireguard_port'] != 51820
+                        or (server['is_active'] and server['public_key'] not in self.nodes)):
+                        raise SetupFailure('Этот IP уже используется в каталоге. Проверь /servers.')
+                    return server
+            if len(page) < 100:
+                break
+        return api.call('POST', '/servers', data={
+            'name': name, 'country': country, 'city': city, 'hostname': hostname, 'current_ip': address,
+            'wireguard_port': 51820, 'public_key': base64.b64encode(os.urandom(32)).decode(),
+            'status': 'disabled', 'is_active': False,
+        })

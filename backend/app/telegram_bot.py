@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 import time
+from contextlib import contextmanager
 from datetime import date, datetime, time as day_time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -105,10 +106,11 @@ class AdminApi:
 
 
 class BotCommands:
-    def __init__(self, admin, allowed_ids, tz):
+    def __init__(self, admin, allowed_ids, tz, enrollment=None):
         self.admin = admin
         self.allowed_ids = allowed_ids
         self.tz = tz
+        self.enrollment = enrollment
 
     def handle(self, update):
         message = update.get("message", {})
@@ -121,6 +123,10 @@ class BotCommands:
             or chat.get("id") != user_id or sender.get("is_bot") or not isinstance(text, str)
         ):
             return None
+        if self.enrollment and user_id in self.allowed_ids:
+            reply = self.enrollment.handle(user_id, message)
+            if reply:
+                return user_id, reply
         parts = text.split()
         if not parts or not parts[0].startswith("/"):
             return None
@@ -147,7 +153,7 @@ class BotCommands:
 
     def dispatch(self, command, args):
         if command in ("/start", "/help"):
-            return HELP
+            return HELP + ("\n/addserver — установить VPN-узел через SSH\n/cancel — отменить ввод" if self.enrollment else "")
         if command == "/users" and len(args) <= 1:
             return self.users(args[0] if args else "")
         if command == "/servers" and not args:
@@ -254,6 +260,10 @@ class TelegramApi:
     def send(self, chat_id, message):
         self.call("sendMessage", {"chat_id": chat_id, "text": message})
 
+    def delete(self, chat_id, message_id):
+        if self.call("deleteMessage", {"chat_id": chat_id, "message_id": message_id}) is not True:
+            raise ValueError("telegram_delete_failed")
+
 
 def save_offset(path, offset):
     temporary = path.with_suffix(".tmp")
@@ -269,6 +279,8 @@ def run(telegram, commands, offset_path):
         last_update = offset_path.stat().st_mtime
     LOG.info("Telegram bot started")
     while True:
+        if commands.enrollment:
+            commands.enrollment.expire()
         # Telegram may choose a new update ID sequence after a week without updates.
         if offset and time.time() - last_update >= OFFSET_MAX_AGE:
             offset = 0
@@ -304,6 +316,7 @@ def main():
     # HTTPX request URLs can contain the Telegram token.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    logging.getLogger("paramiko").setLevel(logging.WARNING)
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
         raise SystemExit("Set TELEGRAM_BOT_TOKEN in the private bot environment file.")
@@ -322,7 +335,19 @@ def main():
         httpx.Client(base_url=f"https://api.telegram.org/bot{token}/", timeout=35) as bot_client,
         httpx.Client(base_url="http://backend:8000", timeout=10, trust_env=False) as admin_client,
     ):
-        run(TelegramApi(bot_client), BotCommands(AdminApi(admin_client, login, password), admin_ids, tz), offset_path)
+        telegram = TelegramApi(bot_client)
+        enrollment = None
+        if os.getenv("TELEGRAM_NODE_SETUP") == "1":
+            from .node_setup import EnrollmentFlow, Provisioner
+
+            @contextmanager
+            def installer_api():
+                with httpx.Client(base_url="http://backend:8000", timeout=15, trust_env=False) as client:
+                    yield AdminApi(client, login, password)
+
+            installer = Provisioner(offset_path.parent, Path("/opt/lorevpn-node"), installer_api)
+            enrollment = EnrollmentFlow(installer, telegram)
+        run(telegram, BotCommands(AdminApi(admin_client, login, password), admin_ids, tz, enrollment), offset_path)
 
 
 if __name__ == "__main__":

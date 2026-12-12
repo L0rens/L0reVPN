@@ -72,8 +72,12 @@ def agent_config(key):
     # An administrator changes the public WireGuard endpoint through the API.
     if os.getenv("APP_ENV") == "development":
         return os.environ["VPN_AGENT_URL"], os.environ["VPN_AGENT_SECRET"], None
-    mapping = json.loads(Path(os.environ["VPN_AGENTS_FILE"]).read_text())
-    spec = mapping[key]
+    managed = os.getenv("VPN_MANAGED_AGENTS_FILE")
+    spec = None
+    if managed and Path(managed).exists():
+        spec = json.loads(Path(managed).read_text()).get(key)
+    if spec is None:
+        spec = json.loads(Path(os.environ["VPN_AGENTS_FILE"]).read_text())[key]
     if spec.get("socket"):
         socket_path = Path(spec["socket"])
         if not socket_path.is_absolute():
