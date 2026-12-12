@@ -9,7 +9,7 @@ from pydantic import AwareDatetime, Field, IPvAnyAddress, field_validator, model
 
 from .auth import Input, NewLogin, NewPassword
 from .db import connect
-from .peers import DEVICE_FIELDS, SERVER_FIELDS, revoke, sync_server, wireguard_key
+from .peers import ADMIN_SERVER_FIELDS, DEVICE_FIELDS, revoke, sync_server, wireguard_key
 from .security import ACCOUNT_COLUMNS, AdminUser, password_hasher, subscription
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -96,7 +96,7 @@ def user_row(db, user_id, *, lock=False):
 
 def server_row(db, server_id, *, lock=False):
     row = db.execute(
-        f"SELECT {SERVER_FIELDS} FROM vpn_servers WHERE id = %s AND deleted_at IS NULL"
+        f"SELECT {ADMIN_SERVER_FIELDS} FROM vpn_servers WHERE id = %s AND deleted_at IS NULL"
         + (" FOR UPDATE" if lock else ""),
         (server_id,),
     ).fetchone()
@@ -288,7 +288,7 @@ def cancel_vip(user_id: UUID, admin: AdminUser):
 def list_servers(_admin: AdminUser, limit: Limit = 100, offset: Offset = 0):
     with connect() as db:
         return db.execute(
-            f"""SELECT {SERVER_FIELDS}, pool_index FROM vpn_servers
+            f"""SELECT {ADMIN_SERVER_FIELDS}, pool_index FROM vpn_servers
                 WHERE deleted_at IS NULL ORDER BY country, city, name, id LIMIT %s OFFSET %s""",
             (limit, offset),
         ).fetchall()
@@ -309,7 +309,7 @@ def create_server(data: Server, admin: AdminUser):
                        public_key, status, is_active, protocol)
                     VALUES (%(name)s, %(country)s, %(city)s, %(hostname)s, %(current_ip)s,
                        %(wireguard_port)s, %(public_key)s, %(status)s, %(is_active)s, %(protocol)s)
-                    RETURNING {SERVER_FIELDS}, pool_index""",
+                    RETURNING {ADMIN_SERVER_FIELDS}, pool_index""",
                 data.values(),
             ).fetchone()
             audit(db, admin, "server.create", "server", row["id"])
@@ -340,7 +340,7 @@ def edit_server(server_id: UUID, changes: dict, admin: AdminUser):
                 f"""UPDATE vpn_servers SET name = %(name)s, country = %(country)s, city = %(city)s,
                        hostname = %(hostname)s, current_ip = %(current_ip)s, wireguard_port = %(wireguard_port)s,
                        public_key = %(public_key)s, status = %(status)s, is_active = %(is_active)s, updated_at = now()
-                    WHERE id = %(id)s RETURNING {SERVER_FIELDS}""",
+                    WHERE id = %(id)s RETURNING {ADMIN_SERVER_FIELDS}""",
                 {**new, "id": server_id},
             ).fetchone()
             audit(db, admin, "server.update", "server", server_id, {"fields": sorted(changes)})

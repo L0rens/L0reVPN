@@ -7,11 +7,13 @@ Go работает через systemd, получает типизирован�
 В группе `lorevpn` должны быть только пользователи,
 которым разрешено управлять этим интерфейсом.
 
+Для замера задержки клиент использует системную команду `ping`.
+
 ## Ubuntu 22.04 и 24.04
 
 ```sh
 sudo apt update
-sudo apt install wireguard-tools iproute2 nftables libsecret-tools
+sudo apt install wireguard-tools iproute2 iputils-ping nftables libsecret-tools
 ```
 
 В Ubuntu 22.04 `systemd-resolved` обычно установлен вместе с systemd.
@@ -24,7 +26,7 @@ sudo apt install wireguard-tools iproute2 nftables libsecret-tools
 
 ```sh
 sudo apt update
-sudo apt install wireguard-tools iproute2 nftables libsecret-tools
+sudo apt install wireguard-tools iproute2 iputils-ping nftables libsecret-tools
 ```
 
 Настройте один активный менеджер DNS. Для resolved установите
@@ -34,7 +36,7 @@ sudo apt install wireguard-tools iproute2 nftables libsecret-tools
 ## Arch Linux
 
 ```sh
-sudo pacman -Syu --needed wireguard-tools iproute2 nftables libsecret
+sudo pacman -Syu --needed wireguard-tools iproute2 iputils nftables libsecret
 ```
 
 Для NetworkManager установите `networkmanager` через pacman.

@@ -39,6 +39,8 @@ class WireGuard:
         self.ipv6 = ipaddress.IPv6Network(f"fd64:7669:7076:{pool_index:x}::/64")
         self.lock = threading.Lock()
         self.applied = {}
+        self.traffic_sample = None
+        self.traffic_bps = None
         self.public_key = key(self.run("show", interface, "public-key"))
 
     def run(self, *args):
@@ -115,7 +117,27 @@ class WireGuard:
             "disk_percent": round(100 * disk.used / disk.total),
             "memory_percent": round(100 * (1 - memory["MemAvailable"] / memory["MemTotal"])),
             "handshakes": handshakes,
+            "vpn_traffic_bps": self.traffic_rate(),
         }
+
+    def traffic_rate(self):
+        stats = Path("/sys/class/net") / self.interface / "statistics"
+        try:
+            total = sum(int((stats / name).read_text()) for name in ("rx_bytes", "tx_bytes"))
+        except (OSError, ValueError):
+            self.traffic_sample = self.traffic_bps = None
+            return None
+        timestamp = time.monotonic()
+        if self.traffic_sample is None or total < self.traffic_sample[1]:
+            self.traffic_sample = (timestamp, total)
+            self.traffic_bps = None
+        else:
+            last_time, last_total = self.traffic_sample
+            elapsed = timestamp - last_time
+            if elapsed >= 2:
+                self.traffic_bps = round((total - last_total) * 8 / elapsed)
+                self.traffic_sample = (timestamp, total)
+        return self.traffic_bps
 
 
 class Request(BaseHTTPRequestHandler):

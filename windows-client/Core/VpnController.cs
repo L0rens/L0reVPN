@@ -1,8 +1,13 @@
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+
 namespace LoreVpn.Core;
 
 public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, HttpClient http)
 {
     private readonly SemaphoreSlim guard = new(1, 1);
+    private CancellationTokenSource? latencyProbe;
     private VpnApi? api;
     private ClientLease? connected;
     private ClientView current = new();
@@ -12,6 +17,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
 
     private void Publish(ClientView next)
     {
+        if (next.Stage != VpnStage.Disconnected) latencyProbe?.Cancel();
         current = next;
         Changed?.Invoke(next);
     }
@@ -126,12 +132,70 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             Publish(current with { Subscription = vip, Nodes = [], Stage = VpnStage.SubscriptionExpired, Message = null });
             return;
         }
-        var nodes = await Api().ServersAsync(ct);
+        var previous = current.Nodes?.ToDictionary(node => node.Id);
+        var nodes = (await Api().ServersAsync(ct)).Select(node =>
+            node.Status == "online" && previous?.GetValueOrDefault(node.Id) is { } old &&
+            old.CurrentIp == node.CurrentIp ? node with { PingMs = old.PingMs } : node).ToArray();
         Publish(current with
         {
             Subscription = vip, Nodes = nodes, Message = null,
             Stage = current.Stage == VpnStage.SubscriptionExpired ? VpnStage.Disconnected : current.Stage
         });
+        if (current.Stage == VpnStage.Disconnected)
+        {
+            latencyProbe?.Cancel();
+            latencyProbe = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _ = MeasureCatalogAsync(nodes, latencyProbe);
+        }
+    }
+
+    private async Task MeasureCatalogAsync(VpnNode[] nodes, CancellationTokenSource probe)
+    {
+        var token = probe.Token;
+        try
+        {
+            var measured = new VpnNode[nodes.Length];
+            await Parallel.ForEachAsync(Enumerable.Range(0, nodes.Length),
+                new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 12 },
+                async (index, ct) =>
+                {
+                    var node = nodes[index];
+                    measured[index] = node with { PingMs = await MeasureLatencyAsync(node, ct) };
+                });
+            await guard.WaitAsync(token);
+            try
+            {
+                if (ReferenceEquals(current.Nodes, nodes) && current.Stage == VpnStage.Disconnected)
+                    Publish(current with { Nodes = measured });
+            }
+            finally { guard.Release(); }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally
+        {
+            await guard.WaitAsync();
+            try
+            {
+                if (ReferenceEquals(latencyProbe, probe)) latencyProbe = null;
+                probe.Dispose();
+            }
+            finally { guard.Release(); }
+        }
+    }
+
+    private static async Task<int?> MeasureLatencyAsync(VpnNode node, CancellationToken ct)
+    {
+        if (node.Status != "online" || !IPAddress.TryParse(node.CurrentIp, out var address)) return null;
+        using var ping = new Ping();
+        try
+        {
+            var reply = await ping.SendPingAsync(address, TimeSpan.FromSeconds(1), cancellationToken: ct);
+            return reply.Status == IPStatus.Success ? (int)reply.RoundtripTime : null;
+        }
+        catch (Exception problem) when (problem is PingException or SocketException or PlatformNotSupportedException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     private async Task AttemptAsync(Guid server, bool reconnect, CancellationToken ct)

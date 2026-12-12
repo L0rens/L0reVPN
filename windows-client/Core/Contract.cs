@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Security;
 
@@ -12,8 +13,12 @@ public sealed record VpnSubscription(string Status, DateTimeOffset? ExpiresAt)
 {
     public bool Active => Status == "active";
 }
-public sealed record VpnNode(Guid Id, string Name, string Country, string City, string Status, int? PingMs,
-    int? LoadPercent, int? ConnectedUsers = null, string Protocol = "wireguard");
+public sealed record VpnNode(Guid Id, string Name, string Country, string City, string Status,
+    int? ConnectedUsers = null, string Protocol = "wireguard", string? CurrentIp = null, long? VpnTrafficBps = null)
+{
+    [JsonIgnore]
+    public int? PingMs { get; init; }
+}
 public sealed record ClientDevice(Guid Id, string DeviceName, DateTimeOffset? RevokedAt);
 public sealed record ClientLease(
     Guid ServerId, Guid DeviceId, string Endpoint, string ServerPublicKey,

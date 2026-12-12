@@ -9,14 +9,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import org.amnezia.awg.backend.GoBackend
 import org.amnezia.awg.backend.Tunnel
 import org.amnezia.awg.backend.TunnelActionHandler
@@ -27,8 +33,15 @@ import org.amnezia.awg.crypto.Key
 import org.amnezia.awg.crypto.KeyPair
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.time.Instant
 import java.time.OffsetDateTime
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+private val ipv4Address = Regex("""(?:\d{1,3}\.){3}\d{1,3}""")
+private val ipv6Address = Regex("""[0-9a-fA-F:.]{2,45}""")
+private val replyTime = Regex("""\btime[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms""")
 
 class VpnApp : Application() {
     internal val controller by lazy { VpnController(this) }
@@ -54,6 +67,7 @@ internal class VpnController(private val app: Application) {
     private var account: String? = null
     private var active: Lease? = null
     private var heartbeat: Job? = null
+    private var latencyProbe: Job? = null
     private val tunnel = object : Tunnel {
         override fun getName() = "l0revpn"
         override fun onStateChange(newState: Tunnel.State) {
@@ -121,13 +135,59 @@ internal class VpnController(private val app: Application) {
     private fun loadCatalog() {
         val vip = api().authorized("me/subscription") as JSONObject
         val status = vip.getString("status")
-        val nodes = if (status == "active") (api().authorized("servers") as JSONArray).objects().map(Node::from) else emptyList()
+        val previous = state.value.nodes.associateBy { it.id }
+        val nodes = if (status == "active") (api().authorized("servers") as JSONArray).objects().map { row ->
+            val node = Node.from(row)
+            val prior = previous[node.id]?.takeIf { it.currentIp == node.currentIp && node.status == "online" }
+            node.copy(ping = prior?.ping)
+        } else emptyList()
         if (status != "active") stopActive()
         stateFlow.update {
             it.copy(vip = status, vipExpiry = vip.optString("expires_at").takeUnless { value -> value == "null" || value.isBlank() },
                 nodes = nodes, selected = it.selected?.takeIf { id -> nodes.any { node -> node.id == id } }
                     ?: nodes.firstOrNull { node -> node.status == "online" }?.id ?: nodes.firstOrNull()?.id,
                 stage = if (status != "active" || it.stage == Stage.SubscriptionExpired) accessStage(status) else it.stage)
+        }
+        latencyProbe?.cancel()
+        if (state.value.stage == Stage.Disconnected && nodes.isNotEmpty()) {
+            latencyProbe = scope.launch { measureCatalog(nodes) }
+        }
+    }
+
+    private suspend fun measureCatalog(nodes: List<Node>) {
+        val slots = Semaphore(8)
+        val measured = coroutineScope {
+            nodes.map { node ->
+                async { slots.withPermit { node.copy(ping = measureLatency(node)) } }
+            }.awaitAll()
+        }
+        stateFlow.update { state ->
+            if (state.nodes == nodes && state.stage == Stage.Disconnected) state.copy(nodes = measured) else state
+        }
+    }
+
+    private suspend fun measureLatency(node: Node): Int? {
+        val address = node.currentIp ?: return null
+        if (node.status != "online") return null
+        val command = when {
+            ipv4Address.matches(address) -> "/system/bin/ping"
+            ':' in address && ipv6Address.matches(address) -> "/system/bin/ping6"
+            else -> return null
+        }
+        return runInterruptible {
+            try {
+                val process = ProcessBuilder(command, "-n", "-c", "1", "-W", "1", address)
+                    .redirectErrorStream(true).apply { environment()["LC_ALL"] = "C" }.start()
+                try {
+                    if (!process.waitFor(1500, TimeUnit.MILLISECONDS) || process.exitValue() != 0) return@runInterruptible null
+                    val output = process.inputStream.bufferedReader().use { it.readText() }
+                    replyTime.find(output)?.groupValues?.get(1)?.toDoubleOrNull()?.roundToInt()
+                } finally {
+                    process.destroyForcibly()
+                }
+            } catch (_: IOException) {
+                null
+            }
         }
     }
 
@@ -151,6 +211,7 @@ internal class VpnController(private val app: Application) {
     }
 
     fun logout() = submit {
+        latencyProbe?.cancel()
         stopActive()
         try {
             api().authorized("auth/logout", obj())
@@ -167,6 +228,7 @@ internal class VpnController(private val app: Application) {
 
     fun connect() = submit {
         val server = state.value.selected ?: throw ApiFailure(503, "server_unavailable")
+        latencyProbe?.cancel()
         stopActive()
         startMonitor()
         try {

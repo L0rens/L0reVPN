@@ -147,8 +147,8 @@ function Overview({ data }) {
           <div className="server-icon"><Server size={20} /></div>
           <div className="server-name"><strong>{row.name}</strong><small>{row.city}, {row.country} · {endpoint(row)}</small></div>
           <Badge value={row.status} />
-          <div className="load"><div title="Нагрузка"><span style={{ width: (row.load_percent ?? 0) + '%' }} /></div><small>{row.load_percent === null ? empty : row.load_percent + '%'}</small></div>
-          <span className="ping">{row.ping_ms === null ? empty : row.ping_ms + ' мс'}</span>
+          <div className="load"><div title="Нагрузка ОС"><span style={{ width: (row.load_percent ?? 0) + '%' }} /></div><small>{row.load_percent === null ? empty : row.load_percent + '%'}</small></div>
+          <span className="ping" title="Время проверки агента">{row.ping_ms === null ? empty : row.ping_ms + ' мс'}</span>
         </div>) : <div className="empty">Серверов пока нет</div>}
       </section>
       <section className="panel"><div className="section-title"><h2><Activity size={19} /> Последние подключения</h2></div>
@@ -256,8 +256,8 @@ function App() {
     servers: [
       ['Сервер', (row) => <strong>{row.name}</strong>], ['Локация', (row) => row.city + ', ' + row.country],
       ['Endpoint', (row) => <code>{endpoint(row)}</code>], ['IP', (row) => row.current_ip],
-      ['Состояние', (row) => <Badge value={row.status} />], ['Нагрузка', (row) => row.load_percent !== null && row.load_percent + '%'],
-      ['Ping', (row) => row.ping_ms === null ? empty : row.ping_ms + ' мс'],
+      ['Состояние', (row) => <Badge value={row.status} />], ['Нагрузка ОС', (row) => row.load_percent !== null && row.load_percent + '%'],
+      ['Проверка агента', (row) => row.ping_ms === null ? empty : row.ping_ms + ' мс'],
       ['Проверен', (row) => date(row.last_health_check_at)],
       ['Действия', (row) => actions(
         action('Изменить', () => setModal({ type: 'server', row })),

@@ -18,6 +18,10 @@ if [ -f /etc/wireguard/l0revpn.conf ]; then
     installed=$(sed -n 's/^VPN_PROTOCOL=//p' /etc/vipvpn/agent.env)
     [ "${installed:-wireguard}" = "$PROTOCOL" ]
     [ "$("$tool" show l0revpn listen-port)" = '51820' ]
+    if ! cmp -s "$work/agent.py" /usr/local/lib/vipvpn/agent.py; then
+        install -m 0644 "$work/agent.py" /usr/local/lib/vipvpn/agent.py
+        systemctl restart vipvpn-agent.service
+    fi
 else
     VPN_PROTOCOL="$PROTOCOL" bash "$work/setup-ubuntu.sh" "$POOL" 51820 "$uplink"
 fi

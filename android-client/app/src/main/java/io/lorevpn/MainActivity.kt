@@ -259,9 +259,19 @@ private fun Feedback(state: VpnState) {
     if (state.error != null) Text(state.error, color = MaterialTheme.colorScheme.error)
 }
 
-private fun nodeDetails(node: Node): String =
-    "${node.city}, ${node.country} · ${if (node.protocol == "amneziawg") "AmneziaWG" else "WireGuard"} · ${node.ping?.let { "$it мс" } ?: "—"}\n" +
-        "Нагрузка: ${node.load?.let { "$it%" } ?: "—"} · Пользователи: ${node.connectedUsers ?: "—"}"
+private fun nodeDetails(node: Node): String {
+    val protocol = if (node.protocol == "amneziawg") "AmneziaWG" else "WireGuard"
+    val ping = node.ping?.let { "$it мс" } ?: "—"
+    val traffic = when (val rate = if (node.connectedUsers == 0) 0L else node.vpnTrafficBps) {
+        null -> "—"
+        0L -> "0 Мбит/с"
+        in 1L until 1_000L -> "$rate бит/с"
+        in 1_000L until 1_000_000L -> "%.1f Кбит/с".format(rate / 1_000.0)
+        else -> "%.2f Мбит/с".format(rate / 1_000_000.0)
+    }
+    return "${node.city}, ${node.country} · $protocol · Пинг $ping\n" +
+        "Трафик VPN $traffic · Пользователи ${node.connectedUsers ?: "—"}"
+}
 
 @Composable
 private fun Home(modifier: Modifier, state: VpnState, controller: VpnController, connect: () -> Unit, details: (String) -> Unit) {

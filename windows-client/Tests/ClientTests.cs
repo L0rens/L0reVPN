@@ -114,7 +114,7 @@ public sealed class ClientTests
                 "/api/auth/login" => new { AccessToken = "access", RefreshToken = "refresh" },
                 "/api/me" => new Account(AccountId, "test-member"),
                 "/api/me/subscription" => new VpnSubscription(Status, DateTimeOffset.UtcNow.AddDays(1)),
-                "/api/servers" => new VpnNode[] { new(ServerId, "Test", "LT", "Vilnius", "online", 2, 1, 0) },
+                "/api/servers" => new VpnNode[] { new(ServerId, "Test", "LT", "Vilnius", "online", ConnectedUsers: 0) },
                 "/api/devices/register" => new ClientDevice(DeviceId, "Test", null),
                 var provision when provision.EndsWith("/provision") => new { ClientSessionToken = "once" },
                 "/api/config/client-session" => request.Headers.Contains("X-Client-Session") ? lease : throw new InvalidOperationException(),

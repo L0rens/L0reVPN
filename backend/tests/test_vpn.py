@@ -128,6 +128,11 @@ class VPN(unittest.TestCase):
                 )
             health = self.call("POST", f"/servers/{first['id']}/ping")
             self.assertEqual(health["current_ip"], "192.0.2.99")
+            self.assertIsNone(health["ping_ms"])
+            self.assertIsNone(health["load_percent"])
+            listed = next(row for row in self.call("GET", "/servers") if row["id"] == first["id"])
+            self.assertIsNone(listed["ping_ms"])
+            self.assertIsNone(listed["load_percent"])
             current = self.call("POST", "/connections/heartbeat", connection)
             self.assertTrue(current["endpoint"].startswith(updated + ":"))
         finally:

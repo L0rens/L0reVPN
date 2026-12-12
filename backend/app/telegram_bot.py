@@ -262,8 +262,10 @@ class BotCommands:
     def server_status(server):
         status = SERVER_STATUSES.get(server["status"], server["status"])
         protocol = "AmneziaWG" if server.get("protocol") == "amneziawg" else "WireGuard"
-        load = server["load_percent"]
-        return f"{server['name'][:100]} · {protocol} · {status}" + (f" · {load}% нагрузки" if load is not None else "")
+        traffic = server.get("vpn_traffic_bps")
+        return f"{server['name'][:100]} · {protocol} · {status}" + (
+            f" · VPN {traffic / 1_000_000:.2f} Мбит/с" if traffic is not None else ""
+        )
 
     def server_command(self, command, identifier, user_id):
         if command == "/delserver":
@@ -279,8 +281,8 @@ class BotCommands:
         server = matches[0]
         if command == "/checkserver":
             result = self.admin.call("POST", f"/servers/{server['id']}/health-check")
-            latency = result["ping_ms"]
-            return self.server_status(result) + (f" · {latency} мс" if latency is not None else "")
+            agent_time = result["ping_ms"]
+            return self.server_status(result) + (f" · проверка агента {agent_time} мс" if agent_time is not None else "")
         code = secrets.token_hex(4)
         self.pending_deletions[user_id] = PendingDeletion(server, code, time.monotonic() + 120)
         return (

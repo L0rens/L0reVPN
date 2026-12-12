@@ -18,7 +18,7 @@ from .security import CurrentUser, client_address, clock, digest, rate_limit, re
 
 router = APIRouter()
 
-CATALOG_FIELDS = f"""{SERVER_FIELDS},
+CATALOG_FIELDS = f"""{SERVER_FIELDS}, NULL::integer AS ping_ms, NULL::integer AS load_percent,
     CASE WHEN vpn_servers.status = 'online' THEN (
         SELECT count(DISTINCT d.user_id)
         FROM server_peers p

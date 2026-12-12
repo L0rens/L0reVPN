@@ -13,7 +13,8 @@ from fastapi import HTTPException
 from .db import connect
 
 SERVER_FIELDS = """id, name, country, city, hostname, host(current_ip) AS current_ip,
-    wireguard_port, public_key, protocol, status, load_percent, ping_ms, is_active, last_health_check_at, disk_percent, memory_percent"""
+    wireguard_port, public_key, protocol, status, is_active, last_health_check_at, disk_percent, memory_percent, vpn_traffic_bps"""
+ADMIN_SERVER_FIELDS = f"{SERVER_FIELDS}, load_percent, ping_ms"
 DEVICE_FIELDS = """id, device_name, platform, platform_version, app_version, public_key,
     peer_identifier, host(last_ip) AS last_ip, last_seen_at, revoked_at, created_at, updated_at"""
 LEASE = timedelta(seconds=90)
@@ -128,6 +129,9 @@ def sync_server(server_id):
                 load = metrics["load_percent"]
                 disk = metrics.get("disk_percent")
                 memory = metrics.get("memory_percent")
+                traffic = metrics.get("vpn_traffic_bps")
+                if traffic is not None and (type(traffic) is not int or not 0 <= traffic <= 2**63 - 1):
+                    raise ValueError("invalid_traffic_rate")
                 for value in (load, disk, memory):
                     if value is not None and (type(value) is not int or not 0 <= value <= 100):
                         raise ValueError("invalid_metrics")
@@ -136,18 +140,20 @@ def sync_server(server_id):
                     raise ValueError("invalid_handshakes")
         except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError):
             db.execute(
-                """UPDATE vpn_servers SET load_percent = NULL, ping_ms = NULL, memory_percent = NULL, disk_percent = NULL, last_health_check_at = now(),
+                """UPDATE vpn_servers SET load_percent = NULL, ping_ms = NULL, memory_percent = NULL,
+                          disk_percent = NULL, vpn_traffic_bps = NULL, last_health_check_at = now(),
                        status = CASE WHEN status IN ('online', 'offline') THEN 'offline' ELSE status END
                    WHERE id = %s""",
                 (server_id,),
             )
             return False
-        ping = round((time.monotonic() - started) * 1000)
+        agent_time_ms = round((time.monotonic() - started) * 1000)
         db.execute(
-            """UPDATE vpn_servers SET load_percent = %s, ping_ms = %s, memory_percent = %s, disk_percent = %s, last_health_check_at = now(),
+            """UPDATE vpn_servers SET load_percent = %s, ping_ms = %s, memory_percent = %s,
+                      disk_percent = %s, vpn_traffic_bps = %s, last_health_check_at = now(),
                    status = CASE WHEN status IN ('online', 'offline') THEN 'online' ELSE status END
                WHERE id = %s""",
-            (load, ping, memory, disk, server_id),
+            (load, agent_time_ms, memory, disk, traffic, server_id),
         )
         keys = {peer["public_key"] for peer in peers}
         records = [

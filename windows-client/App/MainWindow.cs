@@ -362,14 +362,22 @@ internal sealed class MainWindow : Window
         row.Children.Add(marker);
         var details = new StackPanel { Spacing = 4 };
         details.Children.Add(Label(node.Name, 15, TextColor, true));
-        var ping = node.PingMs is { } latency ? $" · {latency} мс" : "";
+        var ping = online ? $" · Пинг {node.PingMs?.ToString() ?? "—"}" + (node.PingMs.HasValue ? " мс" : "") : "";
         var protocol = node.Protocol == "amneziawg" ? "AmneziaWG" : "WireGuard";
         details.Children.Add(Label($"{node.City}, {node.Country} · {protocol}{ping}", 12, Muted));
         if (online)
         {
-            var load = node.LoadPercent is { } percent ? $"{percent}%" : "—";
+            var rate = node.ConnectedUsers == 0 ? 0 : node.VpnTrafficBps;
+            var traffic = rate switch
+            {
+                null => "—",
+                0 => "0 Мбит/с",
+                < 1_000 => $"{rate} бит/с",
+                < 1_000_000 => $"{rate / 1_000d:0.#} Кбит/с",
+                _ => $"{rate / 1_000_000d:0.##} Мбит/с"
+            };
             var users = node.ConnectedUsers?.ToString() ?? "—";
-            details.Children.Add(Label($"Нагрузка {load} · Пользователи {users}", 12, Muted));
+            details.Children.Add(Label($"Трафик VPN {traffic} · Пользователи {users}", 12, Muted));
         }
         else details.Children.Add(Label("Недоступен", 12, Warning));
         Grid.SetColumn(details, 1);
