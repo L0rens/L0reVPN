@@ -11,7 +11,7 @@ docker compose --env-file .env.production -f docker-compose.production.yml up -d
 curl -fSs https://dac3bd1e7d9350b4.c30.vm.mydomain.zone/healthz
 ```
 
-Скрипт добавит CLI-плагин Compose, если он ещё отсутствует, и создаст локальные пароли базы и API. После успешного запуска проверка вернёт `{"status":"ok"}`. `state/agents.json` изначально пустой. API принимает логины и хранит аккаунты. Для VPN-подключений добавьте настроенный узел WireGuard по `docs/deploy.md`. Для узла на этом же сервере используйте пути к карте агентов и сокету из инструкции и обновите `VPN_AGENTS_FILE` и `VPN_AGENT_RUN_DIR` в `.env.production`.
+Скрипт добавит CLI-плагины Compose и Buildx, если они ещё отсутствуют, и создаст локальные пароли базы и API. После успешного запуска проверка вернёт `{"status":"ok"}`. `state/agents.json` изначально пустой. API принимает логины и хранит аккаунты. Для VPN-подключений добавьте настроенный узел WireGuard по `docs/deploy.md`. Для узла на этом же сервере используйте пути к карте агентов и сокету из инструкции и обновите `VPN_AGENTS_FILE` и `VPN_AGENT_RUN_DIR` в `.env.production`.
 
 ## Бот
 
