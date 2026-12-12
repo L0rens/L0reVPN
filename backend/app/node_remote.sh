@@ -22,6 +22,12 @@ if [ -f /etc/wireguard/l0revpn.conf ]; then
         install -m 0644 "$work/agent.py" /usr/local/lib/vipvpn/agent.py
         systemctl restart vipvpn-agent.service
     fi
+    if ! systemctl is-active --quiet vipvpn-dns.service; then
+        install -m 0644 "$work/systemd/vipvpn-dns.service" /etc/systemd/system/
+        systemctl daemon-reload
+        systemctl reset-failed vipvpn-dns.service
+        systemctl start vipvpn-dns.service
+    fi
 else
     VPN_PROTOCOL="$PROTOCOL" bash "$work/setup-ubuntu.sh" "$POOL" 51820 "$uplink"
 fi

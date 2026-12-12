@@ -6,7 +6,8 @@ PartOf=wg-quick@l0revpn.service
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/vipvpn/dnsmasq.ini
+RuntimeDirectory=vipvpn-dns
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/vipvpn/dnsmasq.ini --pid-file=/run/vipvpn-dns/dnsmasq.pid
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict
