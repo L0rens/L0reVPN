@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.cli import seed
 from app.main import app
-from app.telegram_bot import AdminApi, BotCommands, TelegramApi, run
+from app.telegram_bot import HELP, MEMBER_START, AdminApi, BotCommands, TelegramApi, run
 
 
 def message(text, user_id=31, chat_type="private", chat_id=None, update_id=12):
@@ -53,6 +53,8 @@ class TelegramBot(unittest.TestCase):
             self.assertIsNone(self.commands.handle(update))
         self.assertIsNone(self.admin.access_token)
         self.assertEqual(self.commands.handle(message("/whoami", user_id=32)), (32, "Твой Telegram ID: 32"))
+        self.assertEqual(self.commands.handle(message("/start", user_id=32)), (32, MEMBER_START))
+        self.assertEqual(self.commands.handle(message("/start")), (31, HELP))
 
     def test_create_grant_revoke_and_reset(self):
         login = f"telegram-{uuid4().hex}"

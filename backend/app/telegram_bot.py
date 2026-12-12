@@ -13,6 +13,7 @@ import httpx
 LOG = logging.getLogger(__name__)
 ADMIN_ROOT = "/admin"
 OFFSET_MAX_AGE = timedelta(days=6).total_seconds()
+MEMBER_START = "Привет! Аккаунт L0reVPN выдаёт администратор. В приложении войди с логином и паролем, которые он тебе передаст."
 HELP = """Управление L0reVPN
 
 /create логин — создать аккаунт и выдать пароль
@@ -125,9 +126,11 @@ class BotCommands:
             return None
         command, *args = parts
         command = command.split("@", 1)[0].lower()
-        if command == "/whoami" or (command == "/start" and user_id not in self.allowed_ids):
+        if command == "/whoami":
             return user_id, f"Твой Telegram ID: {user_id}"
         if user_id not in self.allowed_ids:
+            if command == "/start":
+                return user_id, MEMBER_START
             return None
         try:
             return user_id, self.dispatch(command, args)
