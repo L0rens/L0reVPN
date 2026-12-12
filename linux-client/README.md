@@ -4,8 +4,8 @@ GUI на Avalonia запускается от обычного пользова�
 Go работает через systemd, получает типизированные запросы по UNIX-сокету
 и создаёт интерфейс и маршруты. AmneziaWG из архива x64 использует
 `systemd-resolved`. WireGuard поддерживает также NetworkManager.
-В группе `lorevpn` должны быть только пользователи,
-которым разрешено управлять этим интерфейсом.
+Установщик даёт выбранному пользователю доступ к сокету службы через ACL.
+Служба восстанавливает этот доступ при перезапуске.
 
 Для замера задержки клиент использует системную команду `ping`.
 
@@ -13,7 +13,7 @@ Go работает через systemd, получает типизирован�
 
 ```sh
 sudo apt update
-sudo apt install wireguard-tools iproute2 iputils-ping nftables libsecret-tools
+sudo apt install acl wireguard-tools iproute2 iputils-ping nftables libsecret-tools
 ```
 
 В Ubuntu 22.04 `systemd-resolved` обычно установлен вместе с systemd.
@@ -26,7 +26,7 @@ sudo apt install wireguard-tools iproute2 iputils-ping nftables libsecret-tools
 
 ```sh
 sudo apt update
-sudo apt install wireguard-tools iproute2 iputils-ping nftables libsecret-tools
+sudo apt install acl wireguard-tools iproute2 iputils-ping nftables libsecret-tools
 ```
 
 Настройте один активный менеджер DNS. Для resolved установите
@@ -36,7 +36,7 @@ sudo apt install wireguard-tools iproute2 iputils-ping nftables libsecret-tools
 ## Arch Linux
 
 ```sh
-sudo pacman -Syu --needed wireguard-tools iproute2 iputils nftables libsecret
+sudo pacman -Syu --needed acl wireguard-tools iproute2 iputils nftables libsecret
 ```
 
 Для NetworkManager установите `networkmanager` через pacman.
@@ -75,11 +75,13 @@ dotnet publish windows-client/App/LoreVpn.App.csproj -c Release -r linux-x64 --s
 sudo ./linux-client/install.sh "$(id -un)"
 ```
 
-После добавления в группу выйдите из сеанса и войдите снова.
 Запустите `lorevpn` обычным пользователем. Укажите адрес HTTPS API
 один раз либо задайте `-p:VpnApiUrl=https://<имя-api>/api` при сборке.
 Затем войдите в аккаунт, выберите сервер и нажмите «Подключиться».
 GUI позволяет включить автозапуск и восстановление последнего VPN.
+
+Чтобы восстановить доступ на уже установленном клиенте, выполните
+`sudo ./linux-client/fix-broker-access.sh "$(id -un)"`.
 
 При выборе драйвера `auto` служба сначала проверяет работающий
 systemd-resolved. Для явного выбора создайте `/etc/lorevpn/broker.env`
