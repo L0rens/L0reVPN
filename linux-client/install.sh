@@ -26,6 +26,8 @@ if [[ -d "$root/publish/awg" ]]; then
     install -m 0755 "$root/publish/awg/"{awg,awg-quick,amneziawg-go} /opt/lorevpn/awg/
 fi
 cp -r --preserve=mode "$root/publish/app/." /opt/lorevpn/
+# A build can inherit a private umask. The desktop user needs to read and run it.
+chmod -R a+rX,go-w /opt/lorevpn
 ln -sfn /opt/lorevpn/LoreVpn /usr/local/bin/lorevpn
 systemctl daemon-reload
 systemctl enable lorevpn-broker.service
