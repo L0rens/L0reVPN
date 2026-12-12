@@ -90,8 +90,14 @@ func (b *broker) serveConnection(ctx context.Context, stream net.Conn) {
 	defer cancel()
 	reply := response{OK: true}
 	if err := b.apply(operation, req); err != nil {
-		log.Print("Local VPN operation failed")
 		reply = response{Error: "broker_failure"}
+		for _, known := range []error{errDNSUnavailable, errTunnelSetup, errNoHandshake} {
+			if errors.Is(err, known) {
+				reply.Error = known.Error()
+				break
+			}
+		}
+		log.Printf("Local VPN operation failed: %s", reply.Error)
 	}
 	_ = stream.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	_ = writeFrame(stream, reply)

@@ -52,4 +52,13 @@ if (-not (Get-Service L0reVPNBroker -ErrorAction SilentlyContinue)) {
     New-Service -Name L0reVPNBroker -BinaryPathName ('"' + $service + '"') -DisplayName 'L0reVPN Broker' -StartupType Automatic
 }
 Start-Service L0reVPNBroker
-Write-Output (Join-Path $install 'App\LoreVpn.exe')
+$app = Join-Path $install 'App\LoreVpn.exe'
+$programs = [System.Environment]::GetFolderPath('CommonPrograms')
+$shell = New-Object -ComObject WScript.Shell
+$shortcut = $shell.CreateShortcut((Join-Path $programs 'L0reVPN.lnk'))
+$shortcut.TargetPath = $app
+$shortcut.WorkingDirectory = Split-Path $app
+$shortcut.IconLocation = "$app,0"
+$shortcut.Description = 'L0reVPN'
+$shortcut.Save()
+Write-Output $app

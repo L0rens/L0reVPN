@@ -14,6 +14,12 @@ import (
 
 const tunnelName = "l0revpn"
 
+var (
+	errDNSUnavailable = errors.New("broker_dns_unavailable")
+	errTunnelSetup    = errors.New("broker_tunnel_setup")
+	errNoHandshake    = errors.New("broker_no_handshake")
+)
+
 type runner func(context.Context, string, ...string) (string, error)
 
 type network struct {
@@ -41,7 +47,7 @@ func (n network) choose(ctx context.Context) (string, error) {
 	if state, err := n.run(ctx, "nmcli", "-t", "-f", "RUNNING", "general"); err == nil && state == "running" {
 		return "networkmanager", nil
 	}
-	return "", errors.New("no DNS manager available")
+	return "", errDNSUnavailable
 }
 
 func (n network) paths() (string, string) {
@@ -59,7 +65,7 @@ func (n network) up(ctx context.Context, spec *lease, key string) error {
 		}
 		quick, tool = "wg-quick", "wg"
 	} else if _, err := n.run(ctx, "resolvectl", "status"); err != nil {
-		return errors.New("AmneziaWG requires systemd-resolved")
+		return errDNSUnavailable
 	}
 	if err = n.down(ctx); err != nil {
 		return err
@@ -75,14 +81,14 @@ func (n network) up(ctx context.Context, spec *lease, key string) error {
 
 	if mode == "resolved" || mode == "amneziawg" {
 		if _, err = n.run(ctx, quick, "up", config); err != nil {
-			return err
+			return fmt.Errorf("%w: %s up", errTunnelSetup, quick)
 		}
 		for _, arguments := range [][]string{
 			{"dns", tunnelName, spec.DNS[0]}, {"domain", tunnelName, "~."},
 			{"default-route", tunnelName, "yes"},
 		} {
 			if _, err = n.run(ctx, "resolvectl", arguments...); err != nil {
-				return err
+				return errDNSUnavailable
 			}
 		}
 	} else {
@@ -95,7 +101,7 @@ func (n network) up(ctx context.Context, spec *lease, key string) error {
 			{"connection", "up", "id", tunnelName},
 		} {
 			if _, err = n.run(ctx, "nmcli", arguments...); err != nil {
-				return err
+				return fmt.Errorf("%w: nmcli", errTunnelSetup)
 			}
 		}
 	}
@@ -123,7 +129,7 @@ func (n network) waitHandshake(ctx context.Context, key, tool string) error {
 		case <-time.After(350 * time.Millisecond):
 		}
 	}
-	return errors.New("no WireGuard handshake")
+	return errNoHandshake
 }
 
 func (n network) down(ctx context.Context) error {

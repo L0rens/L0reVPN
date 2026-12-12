@@ -7,6 +7,8 @@ if (Get-Service L0reVPNBroker -ErrorAction SilentlyContinue) {
 }
 $wireGuard = Join-Path $env:ProgramFiles 'WireGuard\wireguard.exe'
 if (Test-Path -LiteralPath $wireGuard) { & $wireGuard /uninstalltunnelservice l0revpn }
+$shortcut = Join-Path ([System.Environment]::GetFolderPath('CommonPrograms')) 'L0reVPN.lnk'
+if (Test-Path -LiteralPath $shortcut -PathType Leaf) { Remove-Item -LiteralPath $shortcut -Force }
 foreach ($path in @((Join-Path $env:ProgramFiles 'L0reVPN'), (Join-Path $env:ProgramData 'L0reVPN'))) {
     if (Test-Path -LiteralPath $path) {
         if ((Get-Item -LiteralPath $path).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {

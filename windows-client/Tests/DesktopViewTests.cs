@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -32,12 +33,33 @@ public sealed class DesktopViewTests
         var controller = new VpnController(new MemorySecrets(), new NoBroker(), http);
         var window = new MainWindow(controller);
         Assert.Equal("L0reVPN", window.Title);
+        Assert.Equal(700, window.Width);
+        Assert.Equal(400, window.Height);
+        Assert.False(window.CanResize);
+        Assert.Equal(SystemDecorations.None, window.SystemDecorations);
         Assert.Contains(window.GetLogicalDescendants().OfType<Image>(), image => image.Name == "TaiMascot" && image.Source is not null);
         var fields = window.GetLogicalDescendants().OfType<TextBox>().ToList();
         Assert.Contains(fields, field => field.Watermark == "Логин");
         Assert.Contains(fields, field => field.PasswordChar != '\0');
         Assert.Equal(string.IsNullOrWhiteSpace(Settings.ConfiguredOrigin) ? 3 : 2, fields.Count);
-        Assert.Equal("Войти", Assert.Single(window.GetLogicalDescendants().OfType<Button>()).Content);
+        var buttons = window.GetLogicalDescendants().OfType<Button>().ToList();
+        Assert.Contains(buttons, button => Equals("Войти", button.Content));
+        Assert.Contains(buttons, button => AutomationProperties.GetName(button) == "Свернуть");
+        Assert.Contains(buttons, button => AutomationProperties.GetName(button) == "Скрыть в трей");
+    }
+
+    [Fact]
+    public void SubscriptionProgressUsesTheRemainingFractionAndWarnsNearExpiry()
+    {
+        var start = DateTimeOffset.UtcNow;
+        var expiry = start.AddDays(10);
+        var halfway = SubscriptionCountdown.Calculate(start.AddDays(5), start, expiry);
+        Assert.Equal(0.5, halfway.Fraction);
+        Assert.Contains("5 дн.", halfway.Remaining);
+        Assert.False(halfway.Warning);
+        Assert.False(SubscriptionCountdown.Calculate(expiry.AddDays(-3), start, expiry).Warning);
+        Assert.True(SubscriptionCountdown.Calculate(expiry.AddHours(-71), start, expiry).Warning);
+        Assert.Equal(0, SubscriptionCountdown.Calculate(expiry.AddMinutes(1), start, expiry).Fraction);
     }
 
     private sealed class MemorySecrets : ISecretStore

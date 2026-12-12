@@ -27,7 +27,8 @@ public sealed class UnixBroker : ILocalBroker
         }
         catch (SocketException error)
         {
-            throw new IOException("broker_unavailable", error);
+            throw new IOException(error.SocketErrorCode == SocketError.AccessDenied
+                ? "broker_permission" : "broker_unavailable", error);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

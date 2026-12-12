@@ -3,6 +3,7 @@ using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
@@ -49,8 +50,7 @@ internal sealed class LoreApp : Application
             }) { Timeout = TimeSpan.FromSeconds(9) });
             var window = new MainWindow(controller) { Icon = icon };
             desktop.MainWindow = window;
-            if (windows) ConfigureTray(desktop, window, icon, controller);
-            else desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            ConfigureTray(desktop, window, icon, controller);
         }
         base.OnFrameworkInitializationCompleted();
     }
@@ -60,13 +60,47 @@ internal sealed class LoreApp : Application
         var tray = new TrayIcon { Icon = icon, ToolTipText = "L0reVPN", IsVisible = true };
         var menu = new NativeMenu();
         var show = new NativeMenuItem("Открыть L0reVPN");
-        var exit = new NativeMenuItem("Выйти");
-        show.Click += (_, _) => { window.Show(); window.Activate(); };
-        exit.Click += async (_, _) => { await window.ShutdownAsync(); tray.Dispose(); desktop.Shutdown(); };
+        var toggle = new NativeMenuItem("Подключиться");
+        var exit = new NativeMenuItem("Выход");
+        var exiting = false;
+        async Task QuitAsync()
+        {
+            if (exiting) return;
+            exiting = true;
+            exit.IsEnabled = false;
+            toggle.IsEnabled = false;
+            try { await window.ShutdownAsync(); }
+            finally { desktop.Shutdown(); }
+        }
+        void UpdateMenu()
+        {
+            toggle.Header = window.Connected ? "Отключиться" : "Подключиться";
+            toggle.IsEnabled = !exiting && window.CanToggle;
+        }
+        show.Click += (_, _) => window.RestoreFromTray();
+        toggle.Click += async (_, _) =>
+        {
+            await window.ToggleConnectionAsync();
+            if (controller.Current.Stage is VpnStage.Error or VpnStage.ServerUnavailable)
+                window.RestoreFromTray();
+        };
+        exit.Click += async (_, _) => await QuitAsync();
+        window.KeyDown += async (_, args) =>
+        {
+            if (args.Key == Key.Q && args.KeyModifiers == KeyModifiers.Control)
+            {
+                args.Handled = true;
+                await QuitAsync();
+            }
+        };
+        window.TrayMenuChanged += UpdateMenu;
+        UpdateMenu();
         menu.Add(show);
+        menu.Add(toggle);
+        menu.Add(new NativeMenuItemSeparator());
         menu.Add(exit);
         tray.Menu = menu;
-        tray.Clicked += (_, _) => { window.Show(); window.Activate(); };
+        tray.Clicked += (_, _) => window.RestoreFromTray();
         TrayIcon.SetIcons(this, new TrayIcons { tray });
         controller.Changed += status => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
@@ -75,6 +109,6 @@ internal sealed class LoreApp : Application
         });
         desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         if (desktop.Args?.Contains("--background") == true)
-            window.Opened += (_, _) => window.Hide();
+            window.Opened += async (_, _) => await window.HideToTrayAsync();
     }
 }

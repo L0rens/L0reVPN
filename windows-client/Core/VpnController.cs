@@ -15,9 +15,12 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
     public ClientView Current => current;
     public event Action<ClientView>? Changed;
 
+    private static bool CanProbe(ClientView view) =>
+        view.Stage is VpnStage.Disconnected or VpnStage.Error or VpnStage.ServerUnavailable;
+
     private void Publish(ClientView next)
     {
-        if (next.Stage != VpnStage.Disconnected) latencyProbe?.Cancel();
+        if (!CanProbe(next) || next.Nodes is not { Count: > 0 }) latencyProbe?.Cancel();
         current = next;
         Changed?.Invoke(next);
     }
@@ -138,10 +141,11 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             old.CurrentIp == node.CurrentIp ? node with { PingMs = old.PingMs } : node).ToArray();
         Publish(current with
         {
-            Subscription = vip, Nodes = nodes, Message = null,
+            Subscription = vip, Nodes = nodes,
+            Message = current.Stage is VpnStage.Error or VpnStage.ServerUnavailable ? current.Message : null,
             Stage = current.Stage == VpnStage.SubscriptionExpired ? VpnStage.Disconnected : current.Stage
         });
-        if (current.Stage == VpnStage.Disconnected)
+        if (CanProbe(current) && nodes.Length > 0)
         {
             latencyProbe?.Cancel();
             latencyProbe = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -165,7 +169,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             await guard.WaitAsync(token);
             try
             {
-                if (ReferenceEquals(current.Nodes, nodes) && current.Stage == VpnStage.Disconnected)
+                if (ReferenceEquals(current.Nodes, nodes) && CanProbe(current))
                     Publish(current with { Nodes = measured });
             }
             finally { guard.Release(); }
@@ -230,7 +234,8 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             catch (Exception failure) when (failure is IOException or HttpRequestException or TimeoutException ||
                 failure is OperationCanceledException && !ct.IsCancellationRequested)
             {
-                await DropAsync(ct);
+                try { await DropAsync(ct); }
+                catch (Exception cleanup) when (cleanup is IOException or TimeoutException) { }
                 if (failure is ApiFailure { Code: >= 400 and < 500 } || attempt >= 2) throw;
                 await Task.Delay(TimeSpan.FromSeconds(attempt + 1), ct);
             }
@@ -298,8 +303,18 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             Publish(current with
             {
                 Stage = connected is null ? VpnStage.Error : VpnStage.Connected,
-                Message = failure.Message == "broker_failure" ? "Системная служба VPN не выполнила команду."
-                    : "Проверьте интернет, наличие системной службы и доступность VPN-сервера.",
+                Message = failure.Message switch
+                {
+                    "broker_permission" => "Нет доступа к службе VPN. Войди в графическую сессию заново, чтобы применилась группа lorevpn.",
+                    "broker_unavailable" => "Нет связи с локальной службой VPN. Проверь состояние lorevpn-broker.",
+                    "broker_timeout" => "Локальная служба VPN не ответила вовремя.",
+                    "broker_dns_unavailable" => "Служба DNS недоступна. Для AmneziaWG на Linux запусти systemd-resolved.",
+                    "broker_tunnel_setup" => "Linux не смог поднять VPN-интерфейс. Подробности в журнале lorevpn-broker.",
+                    "broker_no_handshake" => "Узел не ответил на VPN-рукопожатие. Проверь доступность UDP-порта узла.",
+                    "broker_failure" => "Системная служба VPN не выполнила команду.",
+                    _ when failure is HttpRequestException => "Запрос к API L0reVPN не прошёл. Проверь связь с сервером API.",
+                    _ => "Не удалось подключиться к выбранному узлу.",
+                },
             });
         }
         finally { guard.Release(); }
