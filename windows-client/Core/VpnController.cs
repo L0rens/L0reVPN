@@ -113,7 +113,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
 
     private async Task LoadAccountAsync(CancellationToken ct)
     {
-        Publish(current with { Account = await Api().AccountAsync(ct), Stage = VpnStage.Disconnected });
+        Publish(current with { Account = await Api().AccountAsync(ct), Stage = VpnStage.Disconnected, Message = null });
         await LoadCatalogAsync(ct);
     }
 
@@ -123,13 +123,13 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         if (!vip.Active)
         {
             await DropAsync(ct);
-            Publish(current with { Subscription = vip, Nodes = [], Stage = VpnStage.SubscriptionExpired });
+            Publish(current with { Subscription = vip, Nodes = [], Stage = VpnStage.SubscriptionExpired, Message = null });
             return;
         }
         var nodes = await Api().ServersAsync(ct);
         Publish(current with
         {
-            Subscription = vip, Nodes = nodes,
+            Subscription = vip, Nodes = nodes, Message = null,
             Stage = current.Stage == VpnStage.SubscriptionExpired ? VpnStage.Disconnected : current.Stage
         });
     }

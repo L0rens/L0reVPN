@@ -42,6 +42,21 @@ public sealed class ClientTests
     }
 
     [Fact]
+    public async Task SuccessfulSignInClearsErrorsWhenVipIsPending()
+    {
+        var fixture = new MockApi { Status = "pending" };
+        var client = new VpnController(new TestSecrets(), new MockBroker(), new HttpClient(fixture));
+        await client.LoginAsync("http://api.vpn.test", "test-member", "development-only", default);
+        Assert.NotNull(client.Current.Message);
+
+        await client.LoginAsync("https://api.vpn.test", "test-member", "development-only", default);
+        Assert.NotNull(client.Current.Account);
+        Assert.Equal(VpnStage.SubscriptionExpired, client.Current.Stage);
+        Assert.Equal("pending", client.Current.Subscription?.Status);
+        Assert.Null(client.Current.Message);
+    }
+
+    [Fact]
     public async Task EndpointChangeReplacesTunnelAndExpiredVipDropsIt()
     {
         var tunnel = new MockBroker();
