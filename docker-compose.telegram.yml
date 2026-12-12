@@ -5,12 +5,15 @@ services:
     volumes:
       - telegram_state:/var/lib/lorevpn-bot:ro
   telegram-bot:
-    build: ./backend
+    build:
+      context: ./backend
+      target: telegram
+      additional_contexts:
+        wireguard: ./vpn-server
     command: ["python", "-m", "app.telegram_bot"]
     env_file: ${VIPVPN_TELEGRAM_ENV:-.env.telegram}
     volumes:
       - telegram_state:/var/lib/lorevpn-bot
-      - ./vpn-server:/opt/lorevpn-node:ro
     depends_on:
       backend:
         condition: service_healthy
