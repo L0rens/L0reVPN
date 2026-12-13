@@ -19,8 +19,6 @@ public sealed record VpnNode(Guid Id, string Name, string Country, string City, 
 {
     [JsonIgnore]
     public int? PingMs { get; init; }
-    [JsonIgnore]
-    public bool PingViaTcp { get; init; }
 }
 public sealed record ClientDevice(Guid Id, string DeviceName, DateTimeOffset? RevokedAt);
 public sealed record ClientLease(

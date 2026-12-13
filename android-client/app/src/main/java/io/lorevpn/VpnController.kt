@@ -143,7 +143,7 @@ internal class VpnController(private val app: Application) {
             val prior = previous[node.id]?.takeIf {
                 it.currentIp == node.currentIp && it.wireguardPort == node.wireguardPort && node.status == "online"
             }
-            node.copy(ping = prior?.ping, pingViaTcp = prior?.pingViaTcp == true)
+            node.copy(ping = prior?.ping)
         } else emptyList()
         if (status != "active") stopActive()
         stateFlow.update {
@@ -178,12 +178,12 @@ internal class VpnController(private val app: Application) {
     }
 
     private suspend fun measureLatency(node: Node): Node {
-        val address = node.currentIp ?: return node.copy(ping = null, pingViaTcp = false)
-        if (node.status != "online") return node.copy(ping = null, pingViaTcp = false)
+        val address = node.currentIp ?: return node.copy(ping = null)
+        if (node.status != "online") return node.copy(ping = null)
         val command = when {
             ipv4Address.matches(address) -> "/system/bin/ping"
             ':' in address && ipv6Address.matches(address) -> "/system/bin/ping6"
-            else -> return node.copy(ping = null, pingViaTcp = false)
+            else -> return node.copy(ping = null)
         }
         val icmp = runInterruptible {
             try {
@@ -200,8 +200,8 @@ internal class VpnController(private val app: Application) {
                 null
             }
         }
-        if (icmp != null) return node.copy(ping = icmp, pingViaTcp = false)
-        val port = node.wireguardPort ?: return node.copy(ping = null, pingViaTcp = false)
+        if (icmp != null) return node.copy(ping = icmp)
+        val port = node.wireguardPort ?: return node.copy(ping = null)
         val tcp = runInterruptible {
             try {
                 Socket().use { socket ->
@@ -213,7 +213,7 @@ internal class VpnController(private val app: Application) {
                 null
             }
         }
-        return node.copy(ping = tcp, pingViaTcp = tcp != null)
+        return node.copy(ping = tcp)
     }
 
     fun select(server: String) {

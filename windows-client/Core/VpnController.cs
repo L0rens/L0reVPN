@@ -141,7 +141,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         var nodes = (await Api().ServersAsync(ct)).Select(node =>
             node.Status == "online" && previous?.GetValueOrDefault(node.Id) is { } old &&
             old.CurrentIp == node.CurrentIp && old.WireguardPort == node.WireguardPort
-                ? node with { PingMs = old.PingMs, PingViaTcp = old.PingViaTcp } : node).ToArray();
+                ? node with { PingMs = old.PingMs } : node).ToArray();
         Publish(current with
         {
             Subscription = vip, Nodes = nodes,
@@ -198,13 +198,13 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
     private static async Task<VpnNode> MeasureLatencyAsync(VpnNode node, CancellationToken ct)
     {
         if (node.Status != "online" || !IPAddress.TryParse(node.CurrentIp, out var address))
-            return node with { PingMs = null, PingViaTcp = false };
+            return node with { PingMs = null };
         using var ping = new Ping();
         try
         {
             var reply = await ping.SendPingAsync(address, TimeSpan.FromSeconds(1), cancellationToken: ct);
             if (reply.Status == IPStatus.Success)
-                return node with { PingMs = (int)reply.RoundtripTime, PingViaTcp = false };
+                return node with { PingMs = (int)reply.RoundtripTime };
         }
         catch (Exception problem) when (problem is PingException or SocketException or PlatformNotSupportedException or ArgumentException)
         {
@@ -218,14 +218,14 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             try
             {
                 await socket.ConnectAsync(address, port, timeout.Token);
-                return node with { PingMs = (int)elapsed.ElapsedMilliseconds, PingViaTcp = true };
+                return node with { PingMs = (int)elapsed.ElapsedMilliseconds };
             }
             catch (Exception problem) when (problem is SocketException or OperationCanceledException)
             {
                 ct.ThrowIfCancellationRequested();
             }
         }
-        return node with { PingMs = null, PingViaTcp = false };
+        return node with { PingMs = null };
     }
 
     private async Task AttemptAsync(Guid server, bool reconnect, CancellationToken ct)

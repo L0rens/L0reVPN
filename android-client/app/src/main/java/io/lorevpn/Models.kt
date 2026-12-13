@@ -13,7 +13,7 @@ internal data class Node(
     val id: String, val name: String, val country: String, val city: String,
     val status: String, val ping: Int?, val connectedUsers: Int? = null, val protocol: String = "wireguard",
     val currentIp: String? = null, val vpnTrafficBps: Long? = null,
-    val wireguardPort: Int? = null, val pingViaTcp: Boolean = false,
+    val wireguardPort: Int? = null,
 ) {
     companion object {
         fun from(json: JSONObject) = Node(json.getString("id"), json.getString("name"),
