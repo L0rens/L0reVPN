@@ -42,4 +42,35 @@ public sealed class TunnelSocketTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TunnelSocket.WhenReadyAsync<int>(
             () => null, _ => throw new InvalidOperationException(), new CancellationToken(true), 0));
     }
+
+    [Fact]
+    public async Task SwitchesToBoundSourceAfterInterfaceTimeout()
+    {
+        var modes = new List<bool>();
+        var result = await TunnelSocket.WithFallbackAsync(async (bind, token) =>
+        {
+            modes.Add(bind);
+            if (!bind) await Task.Delay(Timeout.Infinite, token);
+            return bind;
+        }, default, 10);
+        Assert.True(result);
+        Assert.Equal(new[] { false, true }, modes);
+    }
+
+    [Fact]
+    public async Task NoFallbackOnCancellationOrSourceMismatch()
+    {
+        using var stop = new CancellationTokenSource();
+        await Assert.ThrowsAsync<IOException>(() => TunnelSocket.WithFallbackAsync<int>((bind, _) =>
+        {
+            Assert.False(bind);
+            throw new IOException("tunnel_source_mismatch");
+        }, default));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TunnelSocket.WithFallbackAsync<int>((bind, token) =>
+        {
+            Assert.False(bind);
+            stop.Cancel();
+            return Task.FromCanceled<int>(token);
+        }, stop.Token));
+    }
 }
