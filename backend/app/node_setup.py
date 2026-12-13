@@ -43,6 +43,8 @@ INSTALL_FAILURES = {
     b"agent": "Служба агента L0reVPN не запустилась.",
     b"vipvpn-agent": "Служба агента L0reVPN не запустилась.",
     b"dns": "Служба DNS туннеля не запустилась.",
+    b"latency": "Не удалось настроить TCP-замер задержки на узле.",
+    b"vipvpn-latency": "Служба TCP-замера задержки на узле не запустилась.",
     b"vipvpn-dns": "Служба DNS туннеля не запустилась.",
     b"result": "На VPS не удалось получить параметры настроенного узла.",
 }
@@ -331,7 +333,7 @@ class Provisioner:
                 path = f'/servers/{node_id}'
                 buffer = io.BytesIO()
                 with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
-                    for entry in ('setup-ubuntu.sh', 'agent.py', 'systemd'):
+                    for entry in ('setup-ubuntu.sh', 'agent.py', 'latency.py', 'systemd'):
                         archive.add(self.source / entry, arcname=entry)
                     if protocol == 'amneziawg':
                         for entry in ('install-awg-tools.sh', 'amneziawg-go'):

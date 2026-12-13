@@ -484,7 +484,7 @@ internal sealed class MainWindow : Window
         Grid.SetColumn(details, 1);
         row.Children.Add(details);
 
-        var ping = node.PingMs is { } ms ? $"Пинг {ms} мс" : "Пинг —";
+        var ping = node.PingMs is { } ms ? $"{(node.PingViaTcp ? "TCP" : "Пинг")} {ms} мс" : "Пинг —";
         var stats = new StackPanel
         {
             Spacing = 3, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
@@ -493,7 +493,8 @@ internal sealed class MainWindow : Window
         {
             var latency = Tech(ping, 9.5, isSelected ? Mint : Lavender, true);
             latency.TextAlignment = TextAlignment.Right;
-            ToolTip.SetTip(latency, node.PingMs is null ? "Нет замера задержки" : "Пинг от устройства до узла");
+            ToolTip.SetTip(latency, node.PingMs is null ? "Нет замера задержки" :
+                node.PingViaTcp ? "Время установки TCP-соединения с узлом" : "Пинг от устройства до узла");
             stats.Children.Add(new Border
             {
                 Background = isSelected ? Brush.Parse("#34384C") : MeterSurface,

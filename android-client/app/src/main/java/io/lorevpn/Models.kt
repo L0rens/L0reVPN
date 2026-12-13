@@ -13,13 +13,15 @@ internal data class Node(
     val id: String, val name: String, val country: String, val city: String,
     val status: String, val ping: Int?, val connectedUsers: Int? = null, val protocol: String = "wireguard",
     val currentIp: String? = null, val vpnTrafficBps: Long? = null,
+    val wireguardPort: Int? = null, val pingViaTcp: Boolean = false,
 ) {
     companion object {
         fun from(json: JSONObject) = Node(json.getString("id"), json.getString("name"),
             json.getString("country"), json.getString("city"), json.getString("status"),
             null, json.optInt("connected_users", -1).takeIf { it >= 0 }, json.optString("protocol", "wireguard"),
             json.optString("current_ip").takeUnless { json.isNull("current_ip") },
-            json.optLong("vpn_traffic_bps", -1).takeIf { it >= 0 })
+            json.optLong("vpn_traffic_bps", -1).takeIf { it >= 0 },
+            json.optInt("wireguard_port", -1).takeIf { it in 1..65535 })
     }
 }
 

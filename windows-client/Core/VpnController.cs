@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -16,7 +17,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
     public event Action<ClientView>? Changed;
 
     private static bool CanProbe(ClientView view) =>
-        view.Stage is VpnStage.Disconnected or VpnStage.Error or VpnStage.ServerUnavailable;
+        view.Stage is VpnStage.Disconnected or VpnStage.Connected or VpnStage.Error or VpnStage.ServerUnavailable;
 
     private void Publish(ClientView next)
     {
@@ -52,6 +53,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         Publish(current with { Stage = VpnStage.Disconnecting });
         await DropAsync(ct);
         Publish(current with { Stage = VpnStage.Disconnected, ConnectedServer = null, ConnectedAt = null });
+        StartLatencyProbe(ct);
     }, ct);
 
     public Task LogoutAsync(CancellationToken ct) => RunAsync(async () =>
@@ -138,22 +140,26 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         var previous = current.Nodes?.ToDictionary(node => node.Id);
         var nodes = (await Api().ServersAsync(ct)).Select(node =>
             node.Status == "online" && previous?.GetValueOrDefault(node.Id) is { } old &&
-            old.CurrentIp == node.CurrentIp ? node with { PingMs = old.PingMs } : node).ToArray();
+            old.CurrentIp == node.CurrentIp && old.WireguardPort == node.WireguardPort
+                ? node with { PingMs = old.PingMs, PingViaTcp = old.PingViaTcp } : node).ToArray();
         Publish(current with
         {
             Subscription = vip, Nodes = nodes,
             Message = current.Stage is VpnStage.Error or VpnStage.ServerUnavailable ? current.Message : null,
             Stage = current.Stage == VpnStage.SubscriptionExpired ? VpnStage.Disconnected : current.Stage
         });
-        if (CanProbe(current) && nodes.Length > 0)
-        {
-            latencyProbe?.Cancel();
-            latencyProbe = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            _ = MeasureCatalogAsync(nodes, latencyProbe);
-        }
+        StartLatencyProbe(ct);
     }
 
-    private async Task MeasureCatalogAsync(VpnNode[] nodes, CancellationTokenSource probe)
+    private void StartLatencyProbe(CancellationToken ct)
+    {
+        if (!CanProbe(current) || current.Nodes is not VpnNode[] { Length: > 0 } nodes) return;
+        latencyProbe?.Cancel();
+        latencyProbe = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _ = MeasureCatalogAsync(nodes, current.ConnectedServer, latencyProbe);
+    }
+
+    private async Task MeasureCatalogAsync(VpnNode[] nodes, Guid? connectedServer, CancellationTokenSource probe)
     {
         var token = probe.Token;
         try
@@ -164,12 +170,14 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 async (index, ct) =>
                 {
                     var node = nodes[index];
-                    measured[index] = node with { PingMs = await MeasureLatencyAsync(node, ct) };
+                    measured[index] = connectedServer is null || node.Id == connectedServer
+                        ? await MeasureLatencyAsync(node, ct) : node;
                 });
             await guard.WaitAsync(token);
             try
             {
-                if (ReferenceEquals(current.Nodes, nodes) && CanProbe(current))
+                if (ReferenceEquals(latencyProbe, probe) && ReferenceEquals(current.Nodes, nodes)
+                    && current.ConnectedServer == connectedServer && CanProbe(current))
                     Publish(current with { Nodes = measured });
             }
             finally { guard.Release(); }
@@ -187,19 +195,37 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         }
     }
 
-    private static async Task<int?> MeasureLatencyAsync(VpnNode node, CancellationToken ct)
+    private static async Task<VpnNode> MeasureLatencyAsync(VpnNode node, CancellationToken ct)
     {
-        if (node.Status != "online" || !IPAddress.TryParse(node.CurrentIp, out var address)) return null;
+        if (node.Status != "online" || !IPAddress.TryParse(node.CurrentIp, out var address))
+            return node with { PingMs = null, PingViaTcp = false };
         using var ping = new Ping();
         try
         {
             var reply = await ping.SendPingAsync(address, TimeSpan.FromSeconds(1), cancellationToken: ct);
-            return reply.Status == IPStatus.Success ? (int)reply.RoundtripTime : null;
+            if (reply.Status == IPStatus.Success)
+                return node with { PingMs = (int)reply.RoundtripTime, PingViaTcp = false };
         }
         catch (Exception problem) when (problem is PingException or SocketException or PlatformNotSupportedException or ArgumentException)
         {
-            return null;
         }
+        if (node.WireguardPort is int port && port is >= 1 and <= 65535)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(1));
+            using var socket = new TcpClient(address.AddressFamily);
+            var elapsed = Stopwatch.StartNew();
+            try
+            {
+                await socket.ConnectAsync(address, port, timeout.Token);
+                return node with { PingMs = (int)elapsed.ElapsedMilliseconds, PingViaTcp = true };
+            }
+            catch (Exception problem) when (problem is SocketException or OperationCanceledException)
+            {
+                ct.ThrowIfCancellationRequested();
+            }
+        }
+        return node with { PingMs = null, PingViaTcp = false };
     }
 
     private async Task AttemptAsync(Guid server, bool reconnect, CancellationToken ct)
@@ -228,6 +254,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 await RecordAsync(lease, "connect_started", ct);
                 await broker.SendAsync(new("up", lease, key), ct);
                 Publish(current with { Stage = VpnStage.Connected, ConnectedServer = server, ConnectedAt = DateTimeOffset.Now });
+                StartLatencyProbe(ct);
                 await RecordAsync(lease, "connected", ct);
                 return;
             }

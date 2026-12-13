@@ -35,7 +35,9 @@ getent group vipvpn-agent >/dev/null || groupadd --system vipvpn-agent
 install -d -m 0700 /etc/wireguard /etc/vipvpn
 install -d -m 0755 /usr/local/lib/vipvpn /etc/systemd/system/wg-quick@l0revpn.service.d
 install -m 0644 "$script_dir/agent.py" /usr/local/lib/vipvpn/agent.py
+install -m 0644 "$script_dir/latency.py" /usr/local/lib/vipvpn/latency.py
 install -m 0644 "$script_dir"/systemd/*.service /etc/systemd/system/
+printf 'VPN_LATENCY_PORT=%s\n' "$port" > /etc/vipvpn/latency.env
 private_key=$("$tool" genkey)
 printf '%s\n' "$private_key" | "$tool" pubkey > /etc/vipvpn/server-public.txt
 printf 'VPN_POOL_INDEX=%s\nVPN_AGENT_SECRET=%s\n' "$pool" "$(openssl rand -hex 32)" > /etc/vipvpn/agent.env
@@ -78,6 +80,7 @@ table inet vipvpn {
     type filter hook input priority -5; policy accept;
     iifname "l0revpn" ip daddr 10.${pool}.0.1 udp dport 53 accept
     iifname "l0revpn" ip daddr 10.${pool}.0.1 tcp dport 53 accept
+    iifname "l0revpn" tcp dport ${port} accept comment "lorevpn-latency"
     iifname "l0revpn" drop
   }
   chain forward {
@@ -105,6 +108,6 @@ CONF
 nft -c -f /etc/vipvpn/network.nft
 sysctl -p /etc/sysctl.d/86-vipvpn-forward.conf
 systemctl daemon-reload
-systemctl enable --now wg-quick@l0revpn.service vipvpn-agent.service vipvpn-dns.service
+systemctl enable --now wg-quick@l0revpn.service vipvpn-agent.service vipvpn-dns.service vipvpn-latency.service
 "$tool" show l0revpn public-key
 printf 'Agent socket group ID: %s\n' "$(getent group vipvpn-agent | cut -d: -f3)"

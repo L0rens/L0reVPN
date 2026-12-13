@@ -14,10 +14,13 @@ public sealed record VpnSubscription(string Status, DateTimeOffset? ExpiresAt, D
     public bool Active => Status == "active";
 }
 public sealed record VpnNode(Guid Id, string Name, string Country, string City, string Status,
-    int? ConnectedUsers = null, string Protocol = "wireguard", string? CurrentIp = null, long? VpnTrafficBps = null)
+    int? ConnectedUsers = null, string Protocol = "wireguard", string? CurrentIp = null, long? VpnTrafficBps = null,
+    int? WireguardPort = null)
 {
     [JsonIgnore]
     public int? PingMs { get; init; }
+    [JsonIgnore]
+    public bool PingViaTcp { get; init; }
 }
 public sealed record ClientDevice(Guid Id, string DeviceName, DateTimeOffset? RevokedAt);
 public sealed record ClientLease(

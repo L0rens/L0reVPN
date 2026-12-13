@@ -53,6 +53,18 @@ if [ -f /etc/wireguard/l0revpn.conf ]; then
         systemctl reset-failed vipvpn-dns.service
         systemctl start vipvpn-dns.service
     fi
+    stage=latency
+    install -m 0644 "$work/latency.py" /usr/local/lib/vipvpn/
+    install -m 0644 "$work/systemd/vipvpn-latency.service" /etc/systemd/system/
+    rules=/etc/vipvpn/network.nft
+    if ! nft list chain inet vipvpn input | grep -F 'comment "lorevpn-latency"' >/dev/null; then
+        nft insert rule inet vipvpn input iifname l0revpn tcp dport 51820 accept comment lorevpn-latency
+    fi
+    if ! grep -Fq 'comment "lorevpn-latency"' "$rules"; then
+        sed -i '/^[[:space:]]*iifname "l0revpn" drop$/i\    iifname "l0revpn" tcp dport 51820 accept comment "lorevpn-latency"' "$rules"
+    fi
+    systemctl daemon-reload
+    systemctl enable --now vipvpn-latency.service
 else
     stage=initial_setup
     VPN_PROTOCOL="$PROTOCOL" bash "$work/setup-ubuntu.sh" "$POOL" 51820 "$uplink"
@@ -60,6 +72,7 @@ fi
 stage=firewall
 if command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active$'; then
     ufw allow 51820/udp
+    ufw allow 51820/tcp
 fi
 stage=relay
 if ! id lorevpn-link >/dev/null 2>&1; then
@@ -77,7 +90,7 @@ touch "$file"
 grep -Fxq "$line" "$file" || printf '%s\n' "$line" >> "$file"
 chown lorevpn-link:lorevpn-link "$file"
 chmod 600 "$file"
-for unit in wg-quick@l0revpn vipvpn-agent vipvpn-dns; do
+for unit in wg-quick@l0revpn vipvpn-agent vipvpn-dns vipvpn-latency; do
     stage=$unit
     systemctl is-active --quiet "$unit"
 done

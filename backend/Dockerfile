@@ -17,7 +17,7 @@ RUN --mount=type=secret,id=proxy_ca \
 
 FROM app AS telegram
 COPY --from=awg --chown=10001:10001 /go/bin/amneziawg-go /opt/lorevpn-node/
-COPY --from=wireguard --chown=10001:10001 setup-ubuntu.sh install-awg-tools.sh agent.py /opt/lorevpn-node/
+COPY --from=wireguard --chown=10001:10001 setup-ubuntu.sh install-awg-tools.sh agent.py latency.py /opt/lorevpn-node/
 COPY --from=wireguard --chown=10001:10001 systemd/ /opt/lorevpn-node/systemd/
 
 FROM app AS api

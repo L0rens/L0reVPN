@@ -269,7 +269,8 @@ private fun nodeDetails(node: Node): String {
         in 1_000L until 1_000_000L -> "%.1f Кбит/с".format(rate / 1_000.0)
         else -> "%.2f Мбит/с".format(rate / 1_000_000.0)
     }
-    return "${node.city}, ${node.country} · $protocol · Пинг $ping\n" +
+    val label = if (node.pingViaTcp) "TCP" else "Пинг"
+    return "${node.city}, ${node.country} · $protocol · $label $ping\n" +
         "Трафик VPN $traffic · Пользователи ${node.connectedUsers ?: "—"}"
 }
 

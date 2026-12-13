@@ -34,6 +34,8 @@ import org.amnezia.awg.crypto.KeyPair
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.concurrent.TimeUnit
@@ -138,8 +140,10 @@ internal class VpnController(private val app: Application) {
         val previous = state.value.nodes.associateBy { it.id }
         val nodes = if (status == "active") (api().authorized("servers") as JSONArray).objects().map { row ->
             val node = Node.from(row)
-            val prior = previous[node.id]?.takeIf { it.currentIp == node.currentIp && node.status == "online" }
-            node.copy(ping = prior?.ping)
+            val prior = previous[node.id]?.takeIf {
+                it.currentIp == node.currentIp && it.wireguardPort == node.wireguardPort && node.status == "online"
+            }
+            node.copy(ping = prior?.ping, pingViaTcp = prior?.pingViaTcp == true)
         } else emptyList()
         if (status != "active") stopActive()
         stateFlow.update {
@@ -148,33 +152,40 @@ internal class VpnController(private val app: Application) {
                     ?: nodes.firstOrNull { node -> node.status == "online" }?.id ?: nodes.firstOrNull()?.id,
                 stage = if (status != "active" || it.stage == Stage.SubscriptionExpired) accessStage(status) else it.stage)
         }
-        latencyProbe?.cancel()
-        if (state.value.stage == Stage.Disconnected && nodes.isNotEmpty()) {
-            latencyProbe = scope.launch { measureCatalog(nodes) }
-        }
+        startLatencyProbe()
     }
 
-    private suspend fun measureCatalog(nodes: List<Node>) {
+    private fun startLatencyProbe() {
+        latencyProbe?.cancel()
+        val snapshot = state.value
+        if (snapshot.nodes.isEmpty() || snapshot.stage !in listOf(Stage.Disconnected, Stage.Connected)) return
+        val connectedServer = active?.server
+        latencyProbe = scope.launch { measureCatalog(snapshot, connectedServer) }
+    }
+
+    private suspend fun measureCatalog(snapshot: VpnState, connectedServer: String?) {
         val slots = Semaphore(8)
         val measured = coroutineScope {
-            nodes.map { node ->
-                async { slots.withPermit { node.copy(ping = measureLatency(node)) } }
+            snapshot.nodes.map { node ->
+                async { slots.withPermit {
+                    if (connectedServer == null || connectedServer == node.id) measureLatency(node) else node
+                } }
             }.awaitAll()
         }
         stateFlow.update { state ->
-            if (state.nodes == nodes && state.stage == Stage.Disconnected) state.copy(nodes = measured) else state
+            if (state.nodes === snapshot.nodes && state.stage == snapshot.stage) state.copy(nodes = measured) else state
         }
     }
 
-    private suspend fun measureLatency(node: Node): Int? {
-        val address = node.currentIp ?: return null
-        if (node.status != "online") return null
+    private suspend fun measureLatency(node: Node): Node {
+        val address = node.currentIp ?: return node.copy(ping = null, pingViaTcp = false)
+        if (node.status != "online") return node.copy(ping = null, pingViaTcp = false)
         val command = when {
             ipv4Address.matches(address) -> "/system/bin/ping"
             ':' in address && ipv6Address.matches(address) -> "/system/bin/ping6"
-            else -> return null
+            else -> return node.copy(ping = null, pingViaTcp = false)
         }
-        return runInterruptible {
+        val icmp = runInterruptible {
             try {
                 val process = ProcessBuilder(command, "-n", "-c", "1", "-W", "1", address)
                     .redirectErrorStream(true).apply { environment()["LC_ALL"] = "C" }.start()
@@ -189,6 +200,20 @@ internal class VpnController(private val app: Application) {
                 null
             }
         }
+        if (icmp != null) return node.copy(ping = icmp, pingViaTcp = false)
+        val port = node.wireguardPort ?: return node.copy(ping = null, pingViaTcp = false)
+        val tcp = runInterruptible {
+            try {
+                Socket().use { socket ->
+                    val start = System.nanoTime()
+                    socket.connect(InetSocketAddress(address, port), 1_000)
+                    ((System.nanoTime() - start) / 1_000_000L).toInt()
+                }
+            } catch (_: IOException) {
+                null
+            }
+        }
+        return node.copy(ping = tcp, pingViaTcp = tcp != null)
     }
 
     fun select(server: String) {
@@ -305,6 +330,7 @@ internal class VpnController(private val app: Application) {
             delay(350)
         }
         stateFlow.update { it.copy(stage = Stage.Connected, selected = server, connectedAt = Instant.now()) }
+        startLatencyProbe()
         emitEvent(lease, "connected")
     }
 
