@@ -20,6 +20,8 @@ android {
         buildConfigField("String", "API_RELAY_IP", quoted(providers.gradleProperty("vpnApiRelayIp").orElse("").get()))
     }
     buildFeatures { compose = true; buildConfig = true }
+    // Keep the universal APK small by letting Android extract the aligned native libraries.
+    packaging { jniLibs.useLegacyPackaging = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
