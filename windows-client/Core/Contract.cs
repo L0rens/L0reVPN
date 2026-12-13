@@ -125,10 +125,35 @@ public static class WireContract
             [Peer]
             PublicKey = {lease.ServerPublicKey}
             Endpoint = {endpoint}
-            AllowedIPs = 0.0.0.0/0, ::/0
+            AllowedIPs = {AllowedIpsExcluding(endpoint)}
             PersistentKeepalive = 25
 
             """;
+    }
+
+    /// <summary>
+    /// The AmneziaWG Windows service used here never binds its UDP socket to the physical
+    /// adapter, so with AllowedIPs = 0.0.0.0/0 the encrypted packets to the server are routed
+    /// back into the tunnel itself and never leave the PC. Route everything except the server.
+    /// </summary>
+    internal static string AllowedIpsExcluding(string endpoint)
+    {
+        var colon = endpoint.LastIndexOf(':');
+        if (colon <= 0 || !IPAddress.TryParse(endpoint[..colon], out var server) ||
+            server.AddressFamily != AddressFamily.InterNetwork)
+            return "0.0.0.0/0, ::/0";
+        var bits = BinaryPrimitives.ReadUInt32BigEndian(server.GetAddressBytes());
+        var prefixes = new List<string>(33);
+        for (var length = 1; length <= 32; length++)
+        {
+            var flipped = bits ^ (1u << (32 - length));
+            var network = length == 32 ? flipped : flipped & ~(uint.MaxValue >> length);
+            var bytes = new byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(bytes, network);
+            prefixes.Add($"{new IPAddress(bytes)}/{length}");
+        }
+        prefixes.Add("::/0");
+        return string.Join(", ", prefixes);
     }
 
     internal static string LiteralSslipEndpoint(string endpoint)
