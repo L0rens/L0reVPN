@@ -5,7 +5,8 @@ using System.Net.Sockets;
 
 namespace LoreVpn.Core;
 
-public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, HttpClient http)
+public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, HttpClient http,
+    Func<Uri, ClientLease, HttpClient>? createTunnelClient = null)
 {
     private readonly SemaphoreSlim guard = new(1, 1);
     private CancellationTokenSource? latencyProbe;
@@ -291,6 +292,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 connected = lease;
                 await RecordAsync(lease, "connect_started", ct);
                 await broker.SendAsync(new("up", lease, key), ct);
+                if (createTunnelClient != null) Api().TunnelHttp = createTunnelClient(Api().Origin, lease);
                 await CheckConnectionAsync(lease, ct);
                 Publish(current with { Stage = VpnStage.Connected, ConnectedServer = server, ConnectedAt = DateTimeOffset.Now });
                 StartLatencyProbe(ct);
@@ -347,6 +349,8 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         var lease = connected;
         connected = null;
         if (lease is null) return;
+        Api().TunnelHttp?.Dispose();
+        Api().TunnelHttp = null;
         try { await broker.SendAsync(new("down"), ct); }
         finally
         {

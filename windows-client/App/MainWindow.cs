@@ -144,14 +144,14 @@ internal sealed class MainWindow : Window
         WindowsUpdater.Release? release;
         try { release = await updater.CheckAsync(lifetime.Token); }
         catch (Exception problem) when (problem is HttpRequestException or IOException or
-            OperationCanceledException or FormatException or System.Text.Json.JsonException or
+            OperationCanceledException or InvalidDataException or FormatException or System.Text.Json.JsonException or
             System.Security.Cryptography.CryptographicException)
         { return; }
         if (release is null || lifetime.IsCancellationRequested) return;
 
         RestoreFromTray();
         var dialog = Dialog("Обновление L0reVPN");
-        dialog.Height = 238;
+        dialog.Height = 275;
         var body = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
         var status = Label($"Доступна версия {release.Version}. Для установки Windows запросит права администратора.", 15, TextColor);
         using var download = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -168,9 +168,19 @@ internal sealed class MainWindow : Window
                 dialog.Close();
             }
             catch (Exception problem) when (problem is HttpRequestException or IOException or OperationCanceledException or
-                UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+                UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidDataException)
             {
-                status.Text = "Установка обновления прервалась. Можно попробовать ещё раз.";
+                if (download.IsCancellationRequested) return;
+                status.Text = problem switch
+                {
+                    InvalidDataException => "Проверка целостности не пройдена. Установка отменена.",
+                    OperationCanceledException => "Сервер обновлений не ответил вовремя. Повтори загрузку.",
+                    HttpRequestException e when e.StatusCode != null => $"Сервер обновлений вернул HTTP {(int)e.StatusCode}.",
+                    HttpRequestException => "Не удалось подключиться к серверу обновлений.",
+                    UnauthorizedAccessException => "Windows запретила запись в папку обновлений.",
+                    System.ComponentModel.Win32Exception e => $"Windows не запустила установщик. Код {e.NativeErrorCode}.",
+                    _ => $"Не удалось получить или сохранить обновление. Код 0x{problem.HResult:X8}."
+                };
                 install.IsEnabled = true;
             }
         };

@@ -15,6 +15,7 @@ public sealed class VpnApi(Uri origin, ISecretStore secrets, HttpClient http)
     private sealed record Credentials(string AccessToken, string RefreshToken);
     private sealed record Provisioned(string ClientSessionToken);
 
+    internal HttpClient? TunnelHttp { get; set; }
     private string? accessToken;
     private readonly string tokenKey = "refresh:" + origin;
     public Uri Origin { get; } = origin;
@@ -126,7 +127,7 @@ public sealed class VpnApi(Uri origin, ISecretStore secrets, HttpClient http)
         if (payload is not null) request.Content = JsonContent.Create(payload, options: WireContract.Json);
         if (bearer is not null) request.Headers.Authorization = new("Bearer", bearer);
         if (oneTime is not null) request.Headers.Add("X-Client-Session", oneTime);
-        using var response = await http.SendAsync(request, ct);
+        using var response = await (TunnelHttp ?? http).SendAsync(request, ct);
         if (response.StatusCode == HttpStatusCode.NoContent && typeof(T) == typeof(JsonElement)) return default!;
         if (!response.IsSuccessStatusCode)
         {

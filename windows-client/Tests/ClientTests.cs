@@ -139,6 +139,28 @@ public sealed class ClientTests
         Assert.Equal(listed ? 2 : 1, server.Requests.Count(r => r.Path.EndsWith("/validate")));
     }
 
+    [Fact]
+    public async Task SwitchesApiTransportOnlyBetweenTunnelStartAndStop()
+    {
+        var normal = new MockApi();
+        var bound = new MockApi { wireKey = normal.wireKey };
+        var client = new VpnController(new TestSecrets(), new MockBroker(), new HttpClient(normal),
+            (origin, lease) =>
+            {
+                Assert.Equal("10.1.0.2/32", lease.Addresses[0]);
+                return new HttpClient(bound);
+            });
+        await client.LoginAsync("https://api.vpn.test", "member", "test", default);
+        await client.ConnectAsync(ServerId, default);
+        Assert.Equal(VpnStage.Connected, client.Current.Stage);
+        await client.TickAsync(default);
+        await client.DisconnectAsync(default);
+        Assert.Contains(bound.Requests, r => r.Path.EndsWith("/validate") && r.Authorized);
+        Assert.Contains(bound.Requests, r => r.Path.EndsWith("/heartbeat") && r.Authorized);
+        Assert.DoesNotContain(normal.Requests, r => r.Path.EndsWith("/validate") || r.Path.EndsWith("/heartbeat"));
+        Assert.Contains(normal.Requests, r => r.Path.EndsWith("/disconnect"));
+    }
+
     private sealed class MockBroker : ILocalBroker
     {
         public List<BrokerRequest> Requests { get; } = [];
@@ -159,7 +181,7 @@ public sealed class ClientTests
 
     private sealed class MockApi : HttpMessageHandler
     {
-        private readonly string wireKey = Lease().ServerPublicKey;
+        public string wireKey = Lease().ServerPublicKey;
         public string Endpoint = "lt.vpn.test:51820";
         public bool FailHeartbeatOnce, DenyValidation, AlternativeListed;
         private int sessions;

@@ -25,20 +25,49 @@ internal sealed class WindowsUpdater
     internal sealed record Release(string Version, long Size, string Sha256, string[] Parts);
     private sealed record SignedRelease(string Payload, string Signature);
 
+    internal static async Task<byte[]> FetchAsync(HttpClient client, string part, int limit,
+        CancellationToken ct, bool manifest = false)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(manifest ? 8 : 120));
+            try
+            {
+                using var response = await client.GetAsync(new Uri(Source, part),
+                    HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                var expected = response.Content.Headers.ContentLength;
+                if (expected > limit) throw new InvalidDataException("Update exceeds size limit.");
+                await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+                using var buffer = new MemoryStream();
+                var block = new byte[65536];
+                int count;
+                while ((count = await stream.ReadAsync(block, timeout.Token).ConfigureAwait(false)) > 0)
+                {
+                    if (buffer.Length + count > limit) throw new InvalidDataException("Update exceeds size limit.");
+                    buffer.Write(block, 0, count);
+                }
+                if (buffer.Length == 0 || expected.HasValue && expected != buffer.Length)
+                    throw new EndOfStreamException();
+                return buffer.ToArray();
+            }
+            catch (Exception ex) when (attempt < 2 && !ct.IsCancellationRequested &&
+                (ex is IOException or OperationCanceledException ||
+                 ex is HttpRequestException http && (http.StatusCode is null or HttpStatusCode.RequestTimeout
+                    or HttpStatusCode.TooManyRequests || (int)http.StatusCode.Value >= 500)))
+            {
+                await Task.Delay(500 << attempt, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     public async Task<Release?> CheckAsync(CancellationToken ct)
     {
-        using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        requestTimeout.CancelAfter(TimeSpan.FromSeconds(8));
-        using var response = await Http.GetAsync(new Uri(Source, "windows-update.json"),
-            HttpCompletionOption.ResponseHeadersRead, requestTimeout.Token).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        await using var stream = await response.Content.ReadAsStreamAsync(requestTimeout.Token).ConfigureAwait(false);
-        var buffer = new byte[ManifestLimit + 1];
-        var size = await stream.ReadAtLeastAsync(buffer, buffer.Length, false, requestTimeout.Token)
-            .ConfigureAwait(false);
-        if (size > ManifestLimit) throw new InvalidDataException("Update manifest exceeds its size limit.");
+        var buffer = await FetchAsync(Http, "windows-update.json", ManifestLimit, ct, true).ConfigureAwait(false);
         var current = Assembly.GetExecutingAssembly().GetName().Version!;
-        return VerifyRelease(buffer.AsSpan(0, size), current, Convert.FromBase64String(PublicKey));
+        return VerifyRelease(buffer, current, Convert.FromBase64String(PublicKey));
     }
 
     internal static Release? VerifyRelease(ReadOnlySpan<byte> manifest, Version current, byte[] publicKey)
@@ -79,27 +108,13 @@ internal sealed class WindowsUpdater
             await using var output = new FileStream(installer, FileMode.CreateNew, FileAccess.Write, FileShare.Read,
                 64 * 1024, FileOptions.Asynchronous);
             created = true;
-            var buffer = new byte[64 * 1024];
             long downloaded = 0;
-            var lastProgress = 0;
             foreach (var part in release.Parts)
             {
-                using var receiveTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                receiveTimeout.CancelAfter(TimeSpan.FromMinutes(2));
-                var token = receiveTimeout.Token;
-                using var response = await Http.GetAsync(new Uri(Source, part), HttpCompletionOption.ResponseHeadersRead,
-                    token).ConfigureAwait(false);
-                response.EnsureSuccessStatusCode();
-                await using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-                int count;
-                while ((count = await input.ReadAsync(buffer, token).ConfigureAwait(false)) != 0)
-                {
-                    downloaded += count;
-                    if (downloaded > release.Size) throw new InvalidDataException("Update is larger than advertised.");
-                    await output.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
-                    var percent = (int)(100 * downloaded / release.Size);
-                    if (percent > lastProgress) progress.Report(lastProgress = percent);
-                }
+                var chunk = await FetchAsync(Http, part, (int)(release.Size - downloaded), ct).ConfigureAwait(false);
+                await output.WriteAsync(chunk, ct).ConfigureAwait(false);
+                downloaded += chunk.Length;
+                progress.Report((int)(100 * downloaded / release.Size));
             }
             await output.DisposeAsync().ConfigureAwait(false);
             await using var executable = new FileStream(installer, FileMode.Open, FileAccess.Read, FileShare.Read,

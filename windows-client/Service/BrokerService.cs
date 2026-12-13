@@ -148,8 +148,8 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
 
     private async Task CreateTunnelAsync(ClientLease lease, string key, CancellationToken ct)
     {
-        // Match the desktop MTU AmneziaVPN uses for these tunnel profiles.
-        var config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: 1376);
+        // Leave room for AWG encapsulation on links where large TLS records stall.
+        var config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: lease.Amnezia is null ? 1376 : 1280);
         await RemoveTunnelAsync(ct);
         expiresAt = lease.LeaseExpiresAt;
         if (lease.Amnezia is not null)

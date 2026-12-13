@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.NetworkInformation;
+using LoreVpn.Core;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -26,6 +28,37 @@ internal static class ApiTransport
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
     }
 
+    internal static HttpClient CreateTunnelClient(Uri api, ClientLease lease, string relayIp)
+    {
+        var source = IPAddress.Parse(lease.Addresses[0].Split('/')[0]);
+        // A new pool per lease prevents any pre-tunnel connections from being reused.
+        SocketsHttpHandler Route(IPAddress? destination)
+        {
+            var handler = CreateHandler();
+            handler.UseProxy = false;
+            handler.PooledConnectionLifetime = TimeSpan.Zero;
+            handler.ConnectCallback = async (context, ct) =>
+            {
+                var endpoint = context.DnsEndPoint;
+                if (!endpoint.Host.Equals(api.IdnHost, StringComparison.OrdinalIgnoreCase) || endpoint.Port != api.Port)
+                    throw new HttpRequestException("unexpected_api_origin");
+                var ip = destination ?? (await Dns.GetHostAddressesAsync(endpoint.Host, AddressFamily.InterNetwork, ct))
+                    .FirstOrDefault() ?? throw new HttpRequestException("api_dns_failed");
+                return await OpenSocketAsync(new IPEndPoint(ip, endpoint.Port), ct, source);
+            };
+            return handler;
+        }
+
+        var routes = new List<HttpMessageHandler> { Route(null) };
+        if (api.IdnHost.Equals("dac3bd1e7d9350b4.c30.vm.mydomain.zone", StringComparison.OrdinalIgnoreCase))
+        {
+            // Keep the HTTPS hostname and certificate checks even when the tunnel DNS is still starting.
+            routes.Add(Route(IPAddress.Parse("132.243.254.202")));
+            if (IPAddress.TryParse(relayIp, out var relay)) routes.Add(Route(relay));
+        }
+        return new HttpClient(new ApiRoutes(api, routes.ToArray())) { Timeout = TimeSpan.FromSeconds(12) };
+    }
+
     private static SocketsHttpHandler CreateHandler() => new()
     {
         AllowAutoRedirect = false,
@@ -37,11 +70,24 @@ internal static class ApiTransport
         PooledConnectionLifetime = TimeSpan.FromSeconds(30),
     };
 
-    private static async ValueTask<Stream> OpenSocketAsync(IPEndPoint endpoint, CancellationToken cancellationToken)
+    private static async ValueTask<Stream> OpenSocketAsync(IPEndPoint endpoint, CancellationToken cancellationToken, IPAddress? source = null)
     {
         var socket = new Socket(endpoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
         {
+            if (source != null)
+            {
+                var adapter = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(candidate =>
+                    candidate.Name.Equals(WireContract.InterfaceName, StringComparison.OrdinalIgnoreCase)
+                    && candidate.OperationalStatus == OperationalStatus.Up);
+                var properties = adapter?.GetIPProperties();
+                if (properties?.GetIPv4Properties() is not { } ipv4 ||
+                    !properties.UnicastAddresses.Any(entry => entry.Address.Equals(source)))
+                    throw new HttpRequestException("tunnel_adapter_not_ready");
+                const SocketOptionName ipUnicastInterface = (SocketOptionName)31;
+                socket.SetSocketOption(SocketOptionLevel.IP, ipUnicastInterface, IPAddress.HostToNetworkOrder(ipv4.Index));
+                socket.Bind(new IPEndPoint(source, 0));
+            }
             await socket.ConnectAsync(endpoint, cancellationToken);
             return new NetworkStream(socket, ownsSocket: true);
         }

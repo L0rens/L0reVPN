@@ -49,7 +49,11 @@ foreach ($process in $running) {
     if (-not $process.WaitForExit(10000)) { throw 'Timed out waiting for L0reVPN to close.' }
 }
 
-if (Get-Service L0reVPNBroker -ErrorAction SilentlyContinue) { Stop-Service L0reVPNBroker }
+$broker = Get-Service L0reVPNBroker -ErrorAction SilentlyContinue
+if ($broker) {
+    Stop-Service L0reVPNBroker
+    $broker.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(30))
+}
 $acl = [System.Security.AccessControl.DirectorySecurity]::new()
 $acl.SetOwner($administrators)
 $acl.SetAccessRuleProtection($true, $false)
@@ -64,8 +68,19 @@ if ((Test-Path -LiteralPath $ownerFile) -and ((Get-Item -LiteralPath $ownerFile)
     throw 'Invalid owner file'
 }
 Set-Content -LiteralPath $ownerFile -Encoding ASCII -Value $owner.Value
-Copy-Item -Path (Join-Path $AppSource '*') -Destination (Join-Path $install 'App') -Force -Recurse
-Copy-Item -Path (Join-Path $ServiceSource '*') -Destination (Join-Path $install 'Service') -Force -Recurse
+function Copy-ClientDirectory([string]$SourceDirectory, [string]$TargetDirectory) {
+    for ($attempt = 0; $attempt -lt 6; $attempt++) {
+        try {
+            Copy-Item -Path (Join-Path $SourceDirectory '*') -Destination $TargetDirectory -Force -Recurse -ErrorAction Stop
+            return
+        } catch [System.IO.IOException] {
+            if ($attempt -eq 5 -or ($_.Exception.HResult -band 65535) -notin @(32, 33)) { throw }
+            Start-Sleep -Milliseconds 750
+        }
+    }
+}
+Copy-ClientDirectory $ServiceSource (Join-Path $install 'Service')
+Copy-ClientDirectory $AppSource (Join-Path $install 'App')
 
 if (-not (Get-Service L0reVPNBroker -ErrorAction SilentlyContinue)) {
     $service = Join-Path $install 'Service\LoreVpn.Service.exe'

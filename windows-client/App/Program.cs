@@ -45,7 +45,8 @@ internal sealed class LoreApp : Application
                 ?? throw new IOException("Application icon missing");
             var icon = new WindowIcon(png);
             var controller = new VpnController(secrets, broker, ApiTransport.CreateClient(
-                Settings.ConfiguredOrigin, Settings.ConfiguredRelayIp));
+                Settings.ConfiguredOrigin, Settings.ConfiguredRelayIp),
+                windows ? (origin, lease) => ApiTransport.CreateTunnelClient(origin, lease, Settings.ConfiguredRelayIp) : null);
             var window = new MainWindow(controller) { Icon = icon };
             desktop.MainWindow = window;
             ConfigureTray(desktop, window, icon, controller);
