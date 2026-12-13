@@ -156,10 +156,10 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         if (!CanProbe(current) || current.Nodes is not VpnNode[] { Length: > 0 } nodes) return;
         latencyProbe?.Cancel();
         latencyProbe = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        _ = MeasureCatalogAsync(nodes, current.ConnectedServer, latencyProbe);
+        _ = MeasureCatalogAsync(nodes, connected, latencyProbe);
     }
 
-    private async Task MeasureCatalogAsync(VpnNode[] nodes, Guid? connectedServer, CancellationTokenSource probe)
+    private async Task MeasureCatalogAsync(VpnNode[] nodes, ClientLease? lease, CancellationTokenSource probe)
     {
         var token = probe.Token;
         try
@@ -170,14 +170,14 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 async (index, ct) =>
                 {
                     var node = nodes[index];
-                    measured[index] = connectedServer is null || node.Id == connectedServer
-                        ? await MeasureLatencyAsync(node, ct) : node;
+                    measured[index] = lease is null || node.Id == lease.ServerId
+                        ? await MeasureLatencyAsync(node, lease, ct) : node;
                 });
             await guard.WaitAsync(token);
             try
             {
                 if (ReferenceEquals(latencyProbe, probe) && ReferenceEquals(current.Nodes, nodes)
-                    && current.ConnectedServer == connectedServer && CanProbe(current))
+                    && current.ConnectedServer == lease?.ServerId && CanProbe(current))
                     Publish(current with { Nodes = measured });
             }
             finally { guard.Release(); }
@@ -195,10 +195,15 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         }
     }
 
-    private static async Task<VpnNode> MeasureLatencyAsync(VpnNode node, CancellationToken ct)
+    private static async Task<VpnNode> MeasureLatencyAsync(VpnNode node, ClientLease? lease, CancellationToken ct)
     {
-        if (node.Status != "online" || !IPAddress.TryParse(node.CurrentIp, out var address))
+        // The tunnel DNS listener is reachable from peers even when the public endpoint is not.
+        if (node.Status != "online" ||
+            !IPAddress.TryParse(lease is null ? node.CurrentIp : lease.Dns.FirstOrDefault(), out var address))
             return node with { PingMs = null };
+        if (lease is not null)
+            return node with { PingMs = await MeasureTcpAsync(address, 53, ct) };
+
         using var ping = new Ping();
         try
         {
@@ -209,23 +214,29 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         catch (Exception problem) when (problem is PingException or SocketException or PlatformNotSupportedException or ArgumentException)
         {
         }
-        if (node.WireguardPort is int port && port is >= 1 and <= 65535)
+        return node with
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(1));
-            using var socket = new TcpClient(address.AddressFamily);
-            var elapsed = Stopwatch.StartNew();
-            try
-            {
-                await socket.ConnectAsync(address, port, timeout.Token);
-                return node with { PingMs = (int)elapsed.ElapsedMilliseconds };
-            }
-            catch (Exception problem) when (problem is SocketException or OperationCanceledException)
-            {
-                ct.ThrowIfCancellationRequested();
-            }
+            PingMs = node.WireguardPort is int port && port is >= 1 and <= 65535
+                ? await MeasureTcpAsync(address, port, ct) : null
+        };
+    }
+
+    private static async Task<int?> MeasureTcpAsync(IPAddress address, int port, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(1));
+        using var socket = new TcpClient(address.AddressFamily);
+        var elapsed = Stopwatch.StartNew();
+        try
+        {
+            await socket.ConnectAsync(address, port, timeout.Token);
+            return (int)elapsed.ElapsedMilliseconds;
         }
-        return node with { PingMs = null };
+        catch (Exception problem) when (problem is SocketException or OperationCanceledException)
+        {
+            ct.ThrowIfCancellationRequested();
+            return null;
+        }
     }
 
     private async Task AttemptAsync(Guid server, bool reconnect, CancellationToken ct)

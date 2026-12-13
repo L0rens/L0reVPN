@@ -159,16 +159,16 @@ internal class VpnController(private val app: Application) {
         latencyProbe?.cancel()
         val snapshot = state.value
         if (snapshot.nodes.isEmpty() || snapshot.stage !in listOf(Stage.Disconnected, Stage.Connected)) return
-        val connectedServer = active?.server
-        latencyProbe = scope.launch { measureCatalog(snapshot, connectedServer) }
+        val lease = active
+        latencyProbe = scope.launch { measureCatalog(snapshot, lease) }
     }
 
-    private suspend fun measureCatalog(snapshot: VpnState, connectedServer: String?) {
+    private suspend fun measureCatalog(snapshot: VpnState, lease: Lease?) {
         val slots = Semaphore(8)
         val measured = coroutineScope {
             snapshot.nodes.map { node ->
                 async { slots.withPermit {
-                    if (connectedServer == null || connectedServer == node.id) measureLatency(node) else node
+                    if (lease == null || lease.server == node.id) measureLatency(node, lease) else node
                 } }
             }.awaitAll()
         }
@@ -177,14 +177,18 @@ internal class VpnController(private val app: Application) {
         }
     }
 
-    private suspend fun measureLatency(node: Node): Node {
-        val address = node.currentIp ?: return node.copy(ping = null)
+    private suspend fun measureLatency(node: Node, lease: Lease?): Node {
         if (node.status != "online") return node.copy(ping = null)
+        val address = (if (lease == null) node.currentIp else lease.dns.substringBefore(',').trim())
+            ?: return node.copy(ping = null)
         val command = when {
             ipv4Address.matches(address) -> "/system/bin/ping"
             ':' in address && ipv6Address.matches(address) -> "/system/bin/ping6"
             else -> return node.copy(ping = null)
         }
+        // The tunnel DNS listener is reachable from peers even when the public endpoint is not.
+        if (lease != null) return node.copy(ping = measureTcp(address, 53))
+
         val icmp = runInterruptible {
             try {
                 val process = ProcessBuilder(command, "-n", "-c", "1", "-W", "1", address)
@@ -202,18 +206,19 @@ internal class VpnController(private val app: Application) {
         }
         if (icmp != null) return node.copy(ping = icmp)
         val port = node.wireguardPort ?: return node.copy(ping = null)
-        val tcp = runInterruptible {
-            try {
-                Socket().use { socket ->
-                    val start = System.nanoTime()
-                    socket.connect(InetSocketAddress(address, port), 1_000)
-                    ((System.nanoTime() - start) / 1_000_000L).toInt()
-                }
-            } catch (_: IOException) {
-                null
+        return node.copy(ping = measureTcp(address, port))
+    }
+
+    private suspend fun measureTcp(address: String, port: Int): Int? = runInterruptible {
+        try {
+            Socket().use { socket ->
+                val start = System.nanoTime()
+                socket.connect(InetSocketAddress(address, port), 1_000)
+                ((System.nanoTime() - start) / 1_000_000L).toInt()
             }
+        } catch (_: IOException) {
+            null
         }
-        return node.copy(ping = tcp)
     }
 
     fun select(server: String) {
