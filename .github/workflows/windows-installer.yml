@@ -1,0 +1,91 @@
+name: Windows installer
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'windows-client/**'
+      - 'assets/client/**'
+      - '.github/workflows/windows-installer.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VPN_API_URL: https://dac3bd1e7d9350b4.c30.vm.mydomain.zone/api
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: windows-client
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Read version
+        id: version
+        run: |
+          version=$(sed -n 's|.*<Version>\(.*\)</Version>.*|\1|p' App/LoreVpn.App.csproj | head -n1)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building L0reVPN $version"
+
+      - name: Publish App
+        run: >
+          dotnet publish App/LoreVpn.App.csproj -c Release -r win-x64 --self-contained true
+          -p:EnableWindowsTargeting=true -p:VpnApiUrl=${{ env.VPN_API_URL }}
+          -o publish/app
+
+      - name: Publish Service
+        run: >
+          dotnet publish Service/LoreVpn.Service.csproj -c Release -r win-x64 --self-contained true
+          -p:EnableWindowsTargeting=true
+          -o publish/service
+
+      - name: Build AmneziaWG runtime
+        run: bash awg/build-runtime.sh publish/service/awg-runtime
+
+      - name: Pack payload.zip
+        run: |
+          rm -f setup/payload.zip
+          zip -r -q setup/payload.zip install.ps1 uninstall.ps1 publish
+          unzip -l setup/payload.zip | tail -n 1
+
+      - name: Build L0reVPN-Setup.exe
+        working-directory: windows-client/setup
+        run: |
+          [ -f go.mod ] || go mod init lorevpn-setup
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -buildvcs=false -trimpath \
+            -ldflags '-H=windowsgui -s -w' -o ../L0reVPN-Setup.exe .
+          ls -la ../L0reVPN-Setup.exe
+          sha256sum ../L0reVPN-Setup.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: L0reVPN-Setup-${{ steps.version.outputs.version }}
+          path: windows-client/L0reVPN-Setup.exe
+
+      - name: Publish release v${{ steps.version.outputs.version }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: L0reVPN v${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          files: windows-client/L0reVPN-Setup.exe
+          overwrite_files: true
+          make_latest: true
