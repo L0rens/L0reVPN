@@ -73,6 +73,8 @@ public sealed class VpnApi(Uri origin, ISecretStore secrets, HttpClient http)
 
     public Task<Heartbeat> HeartbeatAsync(ClientLease lease, CancellationToken ct) =>
         AuthorizedAsync<Heartbeat>(HttpMethod.Post, "connections/heartbeat", new { lease.DeviceId, lease.ServerId }, ct);
+    public Task<Heartbeat> ValidateConnectionAsync(ClientLease lease, CancellationToken ct) =>
+        AuthorizedAsync<Heartbeat>(HttpMethod.Post, "connections/validate", new { lease.DeviceId, lease.ServerId }, ct);
     public Task DisconnectAsync(ClientLease lease, CancellationToken ct) =>
         AuthorizedAsync<JsonElement>(HttpMethod.Post, "connections/disconnect", new { lease.DeviceId, lease.ServerId }, ct);
     public Task EventAsync(ClientLease lease, string eventType, CancellationToken ct) =>

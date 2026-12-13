@@ -264,6 +264,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 connected = lease;
                 await RecordAsync(lease, "connect_started", ct);
                 await broker.SendAsync(new("up", lease, key), ct);
+                if (broker is NamedPipeBroker) await CheckWindowsConnectionAsync(lease, ct);
                 Publish(current with { Stage = VpnStage.Connected, ConnectedServer = server, ConnectedAt = DateTimeOffset.Now });
                 StartLatencyProbe(ct);
                 await RecordAsync(lease, "connected", ct);
@@ -276,9 +277,28 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 catch (Exception cleanup) when (cleanup is IOException or TimeoutException) { }
                 if (failure is ApiFailure { Code: >= 400 and < 500 } || attempt >= 2 ||
                     failure.Message.StartsWith("amneziawg_stopped_", StringComparison.Ordinal) ||
-                    failure.Message is "broker_awg_missing" or "broker_awg_start" or "broker_awg_status" or "broker_invalid_lease" or "broker_windows_no_handshake")
+                    failure.Message is "broker_awg_missing" or "broker_awg_start" or "broker_awg_status" or "broker_invalid_lease" or
+                        "broker_windows_no_handshake" or "broker_windows_no_traffic")
                     throw;
                 await Task.Delay(TimeSpan.FromSeconds(attempt + 1), ct);
+            }
+        }
+    }
+
+    private async Task CheckWindowsConnectionAsync(ClientLease lease, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await Api().ValidateConnectionAsync(lease, ct);
+                return;
+            }
+            catch (Exception problem) when (problem is HttpRequestException or TimeoutException ||
+                problem is OperationCanceledException && !ct.IsCancellationRequested)
+            {
+                if (attempt > 0) throw new IOException("broker_windows_no_traffic", problem);
+                await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
             }
         }
     }
@@ -353,6 +373,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                     "broker_tunnel_setup" => "Linux не смог поднять VPN-интерфейс. Подробности в журнале lorevpn-broker.",
                     "broker_no_handshake" => "Узел не ответил на VPN-рукопожатие. Проверь доступность UDP-порта узла.",
                     "broker_windows_no_handshake" => "Туннель запущен, но VPN-сервер не ответил на рукопожатие.",
+                    "broker_windows_no_traffic" => "Рукопожатие прошло, но запрос через VPN не дошёл до API L0reVPN.",
                     "broker_awg_missing" => "Служба AmneziaWG отсутствует. Установи полную сборку L0reVPN.",
                     "broker_awg_start" => "Windows не смогла запустить туннель AmneziaWG.",
                     "broker_awg_status" => "Windows запустила AmneziaWG, но служба туннеля не отвечает.",

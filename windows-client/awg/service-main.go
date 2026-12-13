@@ -9,7 +9,6 @@ import (
 
 	"github.com/amnezia-vpn/amneziawg-windows/v3/conf"
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/svc"
 )
 
 func main() {
@@ -31,7 +30,7 @@ func main() {
 	defer windows.LocalFree(windows.Handle(unsafe.Pointer(output.Data)))
 	config := string(unsafe.Slice(output.Data, output.Size))
 	UseFixedGUIDInsteadOfDeterministic = true
-	if err := svc.Run("AmneziaWGTunnel$l0revpn", &tunnelService{ConfString: config, TunnelName: "l0revpn"}); err != nil {
+	if err := Run(config, "l0revpn"); err != nil {
 		log.Fatal(err)
 	}
 }

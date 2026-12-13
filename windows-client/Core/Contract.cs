@@ -103,7 +103,7 @@ public static class WireContract
             throw new FormatException("invalid_lease");
     }
 
-    public static string Config(ClientLease lease, string privateKey, bool useLiteralSslipAddress = false)
+    public static string Config(ClientLease lease, string privateKey, bool useLiteralSslipAddress = false, int? mtu = null)
     {
         ValidateExpiry(lease.LeaseExpiresAt);
         if (!ValidKey(privateKey) || !ValidKey(lease.ServerPublicKey) || !ValidEndpoint(lease.Endpoint) ||
@@ -119,6 +119,7 @@ public static class WireContract
             PrivateKey = {privateKey}
             Address = {addr4}, {addr6}
             DNS = {dns}
+            { (mtu is int value ? $"MTU = {value}" : "") }
             {lease.Amnezia?.Config()}
 
             [Peer]

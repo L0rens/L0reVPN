@@ -24,8 +24,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import org.amnezia.awg.backend.GoBackend
+import org.amnezia.awg.backend.BackendException
 import org.amnezia.awg.backend.Tunnel
-import org.amnezia.awg.backend.TunnelActionHandler
 import org.amnezia.awg.config.Config
 import org.amnezia.awg.config.Interface
 import org.amnezia.awg.config.Peer
@@ -54,14 +54,7 @@ internal class VpnController(private val app: Application) {
     private val exclusive = Mutex()
     private val vault = Vault(app)
     private val preferences = app.getSharedPreferences("service", Context.MODE_PRIVATE)
-    private val backend by lazy {
-        GoBackend(app, object : TunnelActionHandler {
-            override fun runPreUp(commands: Collection<String>) = Unit
-            override fun runPostUp(commands: Collection<String>) = Unit
-            override fun runPreDown(commands: Collection<String>) = Unit
-            override fun runPostDown(commands: Collection<String>) = Unit
-        })
-    }
+    private val backend by lazy { GoBackend(app) }
     private val stateFlow = MutableStateFlow(VpnState())
     val state = stateFlow.asStateFlow()
     val address: String get() = BuildConfig.API_URL.ifBlank { preferences.getString("origin", "").orEmpty() }
@@ -72,7 +65,6 @@ internal class VpnController(private val app: Application) {
     private var latencyProbe: Job? = null
     private val tunnel = object : Tunnel {
         override fun getName() = "l0revpn"
-        override fun isIpv4ResolutionPreferred() = true
         override fun onStateChange(newState: Tunnel.State) {
             val reportedTunnel = this
             if (newState == Tunnel.State.DOWN) scope.launch {
@@ -320,10 +312,10 @@ internal class VpnController(private val app: Application) {
                     setJunkPacketMaxSize(profile.getInt("jmax"))
                     setInitPacketJunkSize(profile.getInt("s1"))
                     setResponsePacketJunkSize(profile.getInt("s2"))
-                    setInitPacketMagicHeader(profile.getLong("h1"))
-                    setResponsePacketMagicHeader(profile.getLong("h2"))
-                    setUnderloadPacketMagicHeader(profile.getLong("h3"))
-                    setTransportPacketMagicHeader(profile.getLong("h4"))
+                    setInitPacketMagicHeader(profile.getLong("h1").toString())
+                    setResponsePacketMagicHeader(profile.getLong("h2").toString())
+                    setUnderloadPacketMagicHeader(profile.getLong("h3").toString())
+                    setTransportPacketMagicHeader(profile.getLong("h4").toString())
                 }
             }.build())
             .addPeer(Peer.Builder().parseEndpoint(tunnelEndpoint(lease.endpoint)).parsePublicKey(lease.serverKey)
@@ -424,6 +416,7 @@ internal class VpnController(private val app: Application) {
     private fun applyFailure(failure: Exception) {
         val apiFailure = failure as? ApiFailure
         val detail = apiFailure?.detail.orEmpty()
+        val nativeFailure = failure as? BackendException
         if (detail.startsWith("vip_")) {
             stopActive()
             stateFlow.update { it.copy(vip = detail.removePrefix("vip_"), nodes = emptyList(),
@@ -445,7 +438,8 @@ internal class VpnController(private val app: Application) {
             "rate_limit" -> "Слишком много запросов. Повторите через минуту."
             "server_unavailable", "server_not_found" -> "Сервер недоступен. Выберите другой или повторите позже."
             "tunnel_no_handshake" -> "VPN запущен, но сервер не ответил на рукопожатие."
-            else -> "Не удалось выполнить запрос. Проверьте интернет и повторите."
+            else -> if (nativeFailure != null) "Android не смог запустить туннель AmneziaWG (${nativeFailure.reason})."
+                else "Не удалось выполнить запрос. Проверьте интернет и повторите."
         }
         stateFlow.update {
             it.copy(error = message, stage = when {
