@@ -50,6 +50,9 @@ if command == 'show':
         print({SERVER_KEY!r})
     elif args[0] == 'peers':
         print(' '.join(state))
+    elif args[0] == 'allowed-ips':
+        for k,routes in state.items():
+            print(k, routes.replace(',', ' '))
     elif args[0] == 'latest-handshakes':
         for key in state:
             print(key, 0)
@@ -112,6 +115,23 @@ else:
         ):
             self.assertEqual(self.push(peers, **kwargs)[0], expected)
         self.assertFalse(self.state.exists())
+
+    def test_restores_peer_removed_from_live_interface(self):
+        self.assertEqual(self.push([self.peer()])[0], 200)
+        expected = json.loads(self.state.read_text())
+        self.state.write_text("{}")
+        self.assertEqual(self.push([self.peer()])[0], 200)
+        self.assertEqual(json.loads(self.state.read_text()), expected)
+
+    def test_repairs_wrong_allowed_ips_and_leaves_valid_peer_alone(self):
+        self.assertEqual(self.push([self.peer()])[0], 200)
+        expected = json.loads(self.state.read_text())
+        self.state.write_text(json.dumps({DEVICE_KEY: "10.1.0.44/32"}))
+        self.assertEqual(self.push([self.peer()])[0], 200)
+        self.assertEqual(json.loads(self.state.read_text()), expected)
+        before = self.state.stat().st_mtime_ns
+        self.assertEqual(self.push([self.peer()])[0], 200)
+        self.assertEqual(self.state.stat().st_mtime_ns, before)
 
     def test_expiry_without_backend(self):
         self.assertEqual(self.push([self.peer(ttl=1)])[0], 200)

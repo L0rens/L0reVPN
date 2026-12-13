@@ -80,15 +80,38 @@ class WireGuard:
                 used_addresses.add(ip4)
         return wanted
 
-    def reconcile(self, wanted):
+    def live_routes(self):
+        # Read only public routing metadata. A dump would include private keys.
+        if key(self.run("show", self.interface, "public-key")) != self.public_key:
+            raise OSError("VPN interface identity changed")
+        result = {}
+        for line in self.run("show", self.interface, "allowed-ips").splitlines():
+            peer, *routes = line.replace(",", " ").split()
+            result[key(peer)] = frozenset(
+                str(ipaddress.ip_network(route)) for route in routes if route != "(none)"
+            )
+        return result
+
+    def reconcile(self, wanted, *, verify=True):
+        # The interface can lose a peer without the agent process restarting.
+        # Never reinstate a peer from the expiry timer's stale snapshot.
+        live = self.live_routes() if verify and wanted else {}
+        changed = False
         for peer in set(self.applied) - set(wanted):
             self.run("set", self.interface, "peer", peer, "remove")
             del self.applied[peer]
+        if not verify:
+            return
         for peer, (routes, expiry) in wanted.items():
-            previous = self.applied.get(peer)
-            if previous is None or previous[0] != routes:
+            if live.get(peer) != frozenset(routes.split(",")):
                 self.run("set", self.interface, "peer", peer, "allowed-ips", routes)
+                changed = True
             self.applied[peer] = (routes, expiry)
+        if changed:
+            actual = self.live_routes()
+            if any(actual.get(peer) != frozenset(routes.split(","))
+                   for peer, (routes, _) in wanted.items()):
+                raise OSError("VPN peer routes were not applied")
 
     def expire(self):
         while True:
@@ -96,7 +119,7 @@ class WireGuard:
             try:
                 with self.lock:
                     current = now()
-                    self.reconcile({peer: value for peer, value in self.applied.items() if value[1] > current})
+                    self.reconcile({peer: value for peer, value in self.applied.items() if value[1] > current}, verify=False)
             except (subprocess.SubprocessError, OSError):
                 LOG.error("WireGuard lease cleanup failed")
 
