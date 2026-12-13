@@ -112,6 +112,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
                     "amneziawg_runtime_missing" => "broker_awg_missing",
                     "amneziawg_start_failed" => "broker_awg_start",
                     "amneziawg_status_failed" => "broker_awg_status",
+                    _ when problem.Message.StartsWith("amneziawg_stopped_", StringComparison.Ordinal) => problem.Message,
                     "wireguard_handshake_timeout" => "broker_windows_no_handshake",
                     "invalid_lease" => "broker_invalid_lease",
                     _ => "broker_failure",
@@ -158,7 +159,9 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             var service = Path.Combine(RuntimeDirectory, "lorevpn-awg-service.exe");
             try
             {
-                await ServiceCommandAsync(["create", AmneziaService, "binPath=", "\"" + service + "\"", "start=", "demand"], ct);
+                await ServiceCommandAsync(["create", AmneziaService, "binPath=", "\"" + service + "\"",
+                    "start=", "demand", "depend=", "Nsi/TcpIp"], ct);
+                await ServiceCommandAsync(["sidtype", AmneziaService, "unrestricted"], ct);
                 await ServiceCommandAsync(["start", AmneziaService], ct, TimeSpan.FromSeconds(20));
             }
             catch (Exception problem) when (problem is IOException or Win32Exception)
@@ -174,9 +177,20 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
         }
         var stopwatch = Stopwatch.StartNew();
         var statusAvailable = false;
+        var statusFailure = "amneziawg_status_failed";
+        using var tunnelService = amneziaInstalled ? new ServiceController(AmneziaService) : null;
+        using var tunnelHandle = tunnelService?.ServiceHandle;
         do
         {
             await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+            if (tunnelHandle is not null && QueryServiceStatus(tunnelHandle, out var state)
+                && state.State == 1) // SERVICE_STOPPED
+            {
+                logger.LogWarning("AmneziaWG stopped during startup. Windows code {SystemCode}, tunnel code {TunnelCode}",
+                    state.Win32ExitCode, state.ServiceExitCode);
+                statusFailure = $"amneziawg_stopped_{state.Win32ExitCode}_{state.ServiceExitCode}";
+                break;
+            }
             try
             {
                 if (await HasHandshakeAsync(lease.ServerPublicKey, ct)) return;
@@ -196,9 +210,21 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             try { logger.LogWarning("AmneziaWG status and tunnel DNS probes failed. Service state: {State}", service.Status); }
             catch (InvalidOperationException) { logger.LogWarning("Could not query the AmneziaWG service state"); }
         }
+        tunnelHandle?.Dispose();
         await RemoveTunnelAsync(ct);
-        throw new IOException(unavailable ? "amneziawg_status_failed" : "wireguard_handshake_timeout");
+        throw new IOException(statusFailure != "amneziawg_status_failed" || unavailable
+            ? statusFailure : "wireguard_handshake_timeout");
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ServiceStatus
+    {
+        public uint Type, State, Accepted, Win32ExitCode, ServiceExitCode, Checkpoint, WaitHint;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryServiceStatus(SafeHandle service, out ServiceStatus status);
 
     private static async Task<bool> ReachesTunnelDnsAsync(ClientLease lease, CancellationToken ct)
     {

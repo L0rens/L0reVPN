@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"unsafe"
 
+	"github.com/amnezia-vpn/amneziawg-windows/v3/conf"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
@@ -16,7 +17,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	encrypted, err := os.ReadFile(filepath.Join(root, "L0reVPN", "l0revpn.awg.dpapi"))
+	state := filepath.Join(root, "L0reVPN")
+	conf.PresetRootDirectory(state)
+	encrypted, err := os.ReadFile(filepath.Join(state, "l0revpn.awg.dpapi"))
 	if err != nil || len(encrypted) == 0 {
 		log.Fatal("Could not read the protected tunnel configuration")
 	}

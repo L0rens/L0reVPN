@@ -275,6 +275,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 try { await DropAsync(ct); }
                 catch (Exception cleanup) when (cleanup is IOException or TimeoutException) { }
                 if (failure is ApiFailure { Code: >= 400 and < 500 } || attempt >= 2 ||
+                    failure.Message.StartsWith("amneziawg_stopped_", StringComparison.Ordinal) ||
                     failure.Message is "broker_awg_missing" or "broker_awg_start" or "broker_awg_status" or "broker_invalid_lease" or "broker_windows_no_handshake")
                     throw;
                 await Task.Delay(TimeSpan.FromSeconds(attempt + 1), ct);
@@ -355,6 +356,8 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                     "broker_awg_missing" => "Служба AmneziaWG отсутствует. Установи полную сборку L0reVPN.",
                     "broker_awg_start" => "Windows не смогла запустить туннель AmneziaWG.",
                     "broker_awg_status" => "Windows запустила AmneziaWG, но служба туннеля не отвечает.",
+                    var message when message.StartsWith("amneziawg_stopped_", StringComparison.Ordinal) =>
+                        $"Служба AmneziaWG остановилась. Коды Windows и туннеля {message["amneziawg_stopped_".Length..].Replace('_', '/')}.",
                     "broker_invalid_lease" => "Время VPN-сеанса истекло. Проверь дату и время Windows.",
                     "broker_failure" => "Системная служба VPN не выполнила команду.",
                     "api_unreachable" => "Сервер входа недоступен напрямую и через Хельсинки.",
