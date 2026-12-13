@@ -280,7 +280,7 @@ internal class VpnController(private val app: Application) {
                 throw cancelled
             } catch (failure: Exception) {
                 last = failure
-                if (failure is ApiFailure && failure.code in 400..499) throw failure
+                if (failure is ApiFailure && (failure.code in 400..499 || failure.detail == "tunnel_no_traffic")) throw failure
                 attemptedDown()
                 if (attempt + 1 < MAX_ATTEMPTS) delay(1000L * (attempt + 1))
             }
@@ -332,6 +332,15 @@ internal class VpnController(private val app: Application) {
                 measureTcp(tunnelDns, 53, tunnelSource) != null) break
             delay(350)
         }
+        val confirmed = try {
+            sessionCheck(lease.expiry) { api().authorized("connections/validate", connection(lease)) as JSONObject }
+        } catch (failure: IOException) {
+            if (failure is ApiFailure) throw failure
+            throw ApiFailure(503, "tunnel_no_traffic")
+        }
+        if (heartbeatRequiresReconnect(lease, confirmed.getString("endpoint"), confirmed.getString("server_public_key")) ||
+            OffsetDateTime.parse(confirmed.getString("lease_expires_at")).toInstant() <= Instant.now())
+            throw ApiFailure(503, "server_unavailable")
         stateFlow.update { it.copy(stage = Stage.Connected, selected = server, connectedAt = Instant.now()) }
         startLatencyProbe()
         emitEvent(lease, "connected")
@@ -351,7 +360,7 @@ internal class VpnController(private val app: Application) {
             val keepGoing = exclusive.withLock {
                 val lease = active ?: return@withLock false
                 try {
-                    val result = api().authorized("connections/heartbeat", connection(lease)) as JSONObject
+                    val result = sessionCheck(lease.expiry) { api().authorized("connections/heartbeat", connection(lease)) as JSONObject }
                     val endpoint = result.getString("endpoint")
                     val key = result.getString("server_public_key")
                     if (heartbeatRequiresReconnect(lease, endpoint, key)) {
@@ -437,6 +446,7 @@ internal class VpnController(private val app: Application) {
             "device_revoked", "device_registration_denied", "peer_revoked", "peer_unavailable" -> "Доступ устройства отозван или сеанс закончился."
             "rate_limit" -> "Слишком много запросов. Повторите через минуту."
             "server_unavailable", "server_not_found" -> "Сервер недоступен. Выберите другой или повторите позже."
+            "tunnel_no_traffic" -> "Туннель запущен, но API L0reVPN не ответил."
             "tunnel_no_handshake" -> "VPN запущен, но сервер не ответил на рукопожатие."
             else -> if (nativeFailure != null) "Android не смог запустить туннель AmneziaWG (${nativeFailure.reason})."
                 else "Не удалось выполнить запрос. Проверьте интернет и повторите."

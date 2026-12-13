@@ -31,6 +31,10 @@ internal static class ApiTransport
         AllowAutoRedirect = false,
         AutomaticDecompression = DecompressionMethods.All,
         ConnectTimeout = TimeSpan.FromSeconds(5),
+        // Connections opened before the tunnel comes up are bound to the physical adapter.
+        // The AmneziaWG kill-switch silently drops them, so never reuse a connection after a short pause.
+        PooledConnectionIdleTimeout = TimeSpan.FromSeconds(2),
+        PooledConnectionLifetime = TimeSpan.FromSeconds(30),
     };
 
     private static async ValueTask<Stream> OpenSocketAsync(IPEndPoint endpoint, CancellationToken cancellationToken)
@@ -67,6 +71,9 @@ internal sealed class ApiRoutes : HttpMessageHandler
             || !target.IdnHost.Equals(api.IdnHost, StringComparison.OrdinalIgnoreCase) || target.Port != api.Port)
             return await routes[0].SendAsync(request, cancellationToken);
 
+        // Both calls follow a change to the default route. Probe again before sending credentials.
+        if (target.AbsolutePath is "/api/connections/validate" or "/api/connections/disconnect")
+            Interlocked.Exchange(ref selected, null);
         var route = Volatile.Read(ref selected) ?? await SelectRouteAsync(cancellationToken);
         try
         {
@@ -102,6 +109,7 @@ internal sealed class ApiRoutes : HttpMessageHandler
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(api, "/healthz"));
+            request.Headers.ConnectionClose = true;
             using var response = await route.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode) return null;
             var health = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);

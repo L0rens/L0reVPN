@@ -120,6 +120,9 @@ public sealed class VpnApi(Uri origin, ISecretStore secrets, HttpClient http)
     {
         using var request = new HttpRequestMessage(method, new Uri(Origin, path));
         request.Headers.Add("X-VPN-Amneziawg", "1");
+        // Never reuse a connection: one opened before the tunnel came up is bound to the
+        // physical adapter and is silently dropped by the AmneziaWG kill-switch afterwards.
+        request.Headers.ConnectionClose = true;
         if (payload is not null) request.Content = JsonContent.Create(payload, options: WireContract.Json);
         if (bearer is not null) request.Headers.Authorization = new("Bearer", bearer);
         if (oneTime is not null) request.Headers.Add("X-Client-Session", oneTime);
@@ -137,6 +140,7 @@ public sealed class VpnApi(Uri origin, ISecretStore secrets, HttpClient http)
             catch (JsonException) { }
             throw new ApiFailure((int)response.StatusCode, code);
         }
-        return await response.Content.ReadFromJsonAsync<T>(WireContract.Json, ct) ?? throw new IOException("empty_response");
+        try { return await response.Content.ReadFromJsonAsync<T>(WireContract.Json, ct) ?? throw new IOException("empty_response"); }
+        catch (JsonException error) { throw new IOException("invalid_response", error); }
     }
 }

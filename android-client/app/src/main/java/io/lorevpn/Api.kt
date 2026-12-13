@@ -1,5 +1,6 @@
 package io.lorevpn
 
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -19,6 +20,18 @@ internal fun obj(vararg values: Pair<String, Any>): JSONObject = JSONObject(mapO
 internal fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 
 internal class ApiFailure(val code: Int, val detail: String) : IOException(detail)
+
+// Only repeat a session check or renewal. Never replay a login or provisioning request.
+internal suspend fun <T> sessionCheck(expiry: java.time.Instant, request: () -> T): T {
+    return try {
+        request()
+    } catch (failure: IOException) {
+        if (failure is ApiFailure && failure.code !in 502..504 ||
+            expiry <= java.time.Instant.now().plusSeconds(16)) throw failure
+        kotlinx.coroutines.delay(750)
+        request()
+    }
+}
 
 internal class Api(
     private val vault: CredentialStore, val origin: HttpUrl,
@@ -105,6 +118,9 @@ private fun apiClient(origin: HttpUrl): OkHttpClient {
         .callTimeout(14, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
+        // Do not keep idle connections: ones opened before the VPN starts are bound to the
+        // underlying network and hang once the tunnel takes over the default route.
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
     if (origin == apiOrigin(BuildConfig.API_URL) && BuildConfig.API_RELAY_IP.isNotBlank()) {
         val relay = InetAddress.getByName(BuildConfig.API_RELAY_IP)
         builder.dns(object : Dns {

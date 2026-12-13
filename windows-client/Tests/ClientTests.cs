@@ -91,6 +91,33 @@ public sealed class ClientTests
         Assert.All(server.Requests.Where(request => request.Path != "/api/auth/login"), request => Assert.True(request.Authorized));
     }
 
+    [Fact]
+    public async Task TransientHeartbeatFailureKeepsTheSameTunnel()
+    {
+        var tunnel = new MockBroker();
+        var server = new MockApi { FailHeartbeatOnce = true };
+        var client = new VpnController(new TestSecrets(), tunnel, new HttpClient(server));
+        await client.LoginAsync("https://api.vpn.test", "member", "test", default);
+        await client.ConnectAsync(ServerId, default);
+        Assert.Contains(server.Requests, r => r.Path.EndsWith("/validate"));
+        await client.TickAsync(default);
+        Assert.Equal(new[] { "up", "renew" }, tunnel.Requests.Select(r => r.Action));
+    }
+
+    [Fact]
+    public async Task DeniedValidationTearsDownBeforePublishingConnected()
+    {
+        var tunnel = new MockBroker();
+        var server = new MockApi { DenyValidation = true };
+        var client = new VpnController(new TestSecrets(), tunnel, new HttpClient(server));
+        var stages = new List<VpnStage>();
+        client.Changed += view => stages.Add(view.Stage);
+        await client.LoginAsync("https://api.vpn.test", "member", "test", default);
+        await client.ConnectAsync(ServerId, default);
+        Assert.DoesNotContain(VpnStage.Connected, stages);
+        Assert.Equal(new[] { "up", "down" }, tunnel.Requests.Select(r => r.Action));
+    }
+
     private sealed class MockBroker : ILocalBroker
     {
         public List<BrokerRequest> Requests { get; } = [];
@@ -112,12 +139,21 @@ public sealed class ClientTests
     {
         private readonly string wireKey = Lease().ServerPublicKey;
         public string Endpoint = "lt.vpn.test:51820";
+        public bool FailHeartbeatOnce, DenyValidation;
         public string Status = "active";
         public List<(string Path, bool Authorized)> Requests { get; } = [];
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
             Requests.Add((path, request.Headers.Authorization?.Parameter == "access"));
+            if (path.EndsWith("/heartbeat") && FailHeartbeatOnce)
+            {
+                FailHeartbeatOnce = false;
+                throw new HttpRequestException();
+            }
+            if (path.EndsWith("/validate") && DenyValidation)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict)
+                    { Content = JsonContent.Create(new { detail = "peer_unavailable" }) });
             var lease = Lease(Endpoint) with { ServerPublicKey = wireKey };
             object payload = path switch
             {
@@ -128,7 +164,7 @@ public sealed class ClientTests
                 "/api/devices/register" => new ClientDevice(DeviceId, "Test", null),
                 var provision when provision.EndsWith("/provision") => new { ClientSessionToken = "once" },
                 "/api/config/client-session" => request.Headers.Contains("X-Client-Session") ? lease : throw new InvalidOperationException(),
-                "/api/connections/heartbeat" when Status == "active" => new Heartbeat(Endpoint, lease.ServerPublicKey, lease.LeaseExpiresAt),
+                "/api/connections/validate" or "/api/connections/heartbeat" when Status == "active" => new Heartbeat(Endpoint, lease.ServerPublicKey, lease.LeaseExpiresAt),
                 "/api/connections/heartbeat" => new { Detail = "vip_expired" },
                 _ => new { }
             };

@@ -11,6 +11,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ApiTest {
+    @Test fun sessionCheckRetriesTransportButNotRevocation() = kotlinx.coroutines.runBlocking {
+        var calls = 0
+        val expiry = java.time.Instant.now().plusSeconds(90)
+        val result = sessionCheck(expiry) {
+            if (++calls == 1) throw java.net.SocketTimeoutException()
+            "ok"
+        }
+        assertEquals("ok", result)
+        assertEquals(2, calls)
+        val failure = runCatching { sessionCheck<Unit>(expiry) {
+            calls++
+            throw ApiFailure(403, "vip_expired")
+        } }.exceptionOrNull()
+        assertTrue(failure is ApiFailure)
+        assertEquals(3, calls)
+    }
+
     @Test fun loginListAndRotateUseTheSameTlsOrigin() {
         val cert = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").build()
         val serverCertificates = HandshakeCertificates.Builder().heldCertificate(cert).build()

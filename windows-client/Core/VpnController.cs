@@ -92,7 +92,14 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
 
         try
         {
-            var response = await Api().HeartbeatAsync(lease, ct);
+            Heartbeat response;
+            try { response = await Api().HeartbeatAsync(lease, ct); }
+            catch (Exception problem) when (Transient(problem, ct) &&
+                lease.LeaseExpiresAt > DateTimeOffset.UtcNow.AddSeconds(15))
+            {
+                await Task.Delay(750, ct);
+                response = await Api().HeartbeatAsync(lease, ct);
+            }
             if (response.Changed(lease))
             {
                 await DropAsync(ct);
@@ -264,11 +271,17 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 connected = lease;
                 await RecordAsync(lease, "connect_started", ct);
                 await broker.SendAsync(new("up", lease, key), ct);
-                if (broker is NamedPipeBroker) await CheckWindowsConnectionAsync(lease, ct);
+                await CheckConnectionAsync(lease, ct);
                 Publish(current with { Stage = VpnStage.Connected, ConnectedServer = server, ConnectedAt = DateTimeOffset.Now });
                 StartLatencyProbe(ct);
                 await RecordAsync(lease, "connected", ct);
                 return;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                try { await DropAsync(CancellationToken.None); }
+                catch (Exception cleanup) when (cleanup is IOException or TimeoutException) { }
+                throw;
             }
             catch (Exception failure) when (failure is IOException or HttpRequestException or TimeoutException ||
                 failure is OperationCanceledException && !ct.IsCancellationRequested)
@@ -278,27 +291,33 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 if (failure is ApiFailure { Code: >= 400 and < 500 } || attempt >= 2 ||
                     failure.Message.StartsWith("amneziawg_stopped_", StringComparison.Ordinal) ||
                     failure.Message is "broker_awg_missing" or "broker_awg_start" or "broker_awg_status" or "broker_invalid_lease" or
-                        "broker_windows_no_handshake" or "broker_windows_no_traffic")
+                        "broker_windows_no_handshake" or "broker_no_traffic")
                     throw;
                 await Task.Delay(TimeSpan.FromSeconds(attempt + 1), ct);
             }
         }
     }
 
-    private async Task CheckWindowsConnectionAsync(ClientLease lease, CancellationToken ct)
+    private static bool Transient(Exception error, CancellationToken ct) =>
+        !ct.IsCancellationRequested && error is HttpRequestException or TimeoutException or OperationCanceledException
+            or ApiFailure { Code: 502 or 503 or 504 };
+
+    private async Task CheckConnectionAsync(ClientLease lease, CancellationToken ct)
     {
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                await Api().ValidateConnectionAsync(lease, ct);
+                var confirmed = await Api().ValidateConnectionAsync(lease, ct);
+                if (confirmed.Changed(lease) || confirmed.LeaseExpiresAt <= DateTimeOffset.UtcNow)
+                    throw new IOException("invalid_lease");
                 return;
             }
-            catch (Exception problem) when (problem is HttpRequestException or TimeoutException ||
-                problem is OperationCanceledException && !ct.IsCancellationRequested)
+            catch (Exception problem) when (Transient(problem, ct))
             {
-                if (attempt > 0) throw new IOException("broker_windows_no_traffic", problem);
-                await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+                if (attempt >= 3 || lease.LeaseExpiresAt <= DateTimeOffset.UtcNow.AddSeconds(14))
+                    throw new IOException("broker_no_traffic", problem);
+                await Task.Delay(TimeSpan.FromSeconds(1), ct);
             }
         }
     }
@@ -320,7 +339,8 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
     private async Task RecordAsync(ClientLease lease, string name, CancellationToken ct)
     {
         try { await Api().EventAsync(lease, name, ct); }
-        catch (Exception problem) when (problem is IOException or HttpRequestException) { }
+        catch (Exception problem) when (problem is IOException or HttpRequestException or TimeoutException ||
+            problem is OperationCanceledException && !ct.IsCancellationRequested) { }
     }
 
     private async Task RunAsync(Func<Task> action, CancellationToken ct)
@@ -373,7 +393,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                     "broker_tunnel_setup" => "Linux не смог поднять VPN-интерфейс. Подробности в журнале lorevpn-broker.",
                     "broker_no_handshake" => "Узел не ответил на VPN-рукопожатие. Проверь доступность UDP-порта узла.",
                     "broker_windows_no_handshake" => "Туннель запущен, но VPN-сервер не ответил на рукопожатие.",
-                    "broker_windows_no_traffic" => "Рукопожатие прошло, но запрос через VPN не дошёл до API L0reVPN.",
+                    "broker_no_traffic" => "Рукопожатие прошло, но запрос через VPN не дошёл до API L0reVPN.",
                     "broker_awg_missing" => "Служба AmneziaWG отсутствует. Установи полную сборку L0reVPN.",
                     "broker_awg_start" => "Windows не смогла запустить туннель AmneziaWG.",
                     "broker_awg_status" => "Windows запустила AmneziaWG, но служба туннеля не отвечает.",
