@@ -118,6 +118,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             catch (Exception problem) when (Transient(problem, ct) &&
                 lease.LeaseExpiresAt > DateTimeOffset.UtcNow.AddSeconds(15))
             {
+                FailureLog.Write(FailureStage.Heartbeat, problem, attempt: 1);
                 await Task.Delay(750, ct);
                 response = await Api().HeartbeatAsync(lease, ct);
             }
@@ -308,6 +309,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             catch (Exception failure) when (failure is IOException or HttpRequestException or TimeoutException ||
                 failure is OperationCanceledException && !ct.IsCancellationRequested)
             {
+                FailureLog.Write(FailureStage.Connect, failure, attempt: attempt + 1);
                 try { await DropAsync(ct); }
                 catch (Exception cleanup) when (cleanup is IOException or TimeoutException) { }
                 if (switching || failure is ApiFailure { Code: >= 400 and < 500 } || attempt >= 2 ||
@@ -337,6 +339,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             }
             catch (Exception problem) when (Transient(problem, ct))
             {
+                FailureLog.Write(FailureStage.Validate, problem, attempt: attempt + 1);
                 if (attempt >= 3 || lease.LeaseExpiresAt <= DateTimeOffset.UtcNow.AddSeconds(14))
                     throw new IOException("broker_no_traffic", problem);
                 await Task.Delay(TimeSpan.FromSeconds(1), ct);
@@ -373,6 +376,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         try { await action(); }
         catch (ApiFailure failure)
         {
+            FailureLog.Write(FailureStage.Api, failure);
             if (failure.Code == 401)
             {
                 try { await DropAsync(ct); }
@@ -406,6 +410,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         }
         catch (Exception failure) when (failure is IOException or HttpRequestException or TimeoutException or OperationCanceledException or FormatException)
         {
+            if (!ct.IsCancellationRequested) FailureLog.Write(FailureStage.Client, failure);
             Publish(current with
             {
                 Stage = connected is null ? VpnStage.Error : VpnStage.Connected,
@@ -418,6 +423,8 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                     "broker_tunnel_setup" => "Linux не смог поднять VPN-интерфейс. Подробности в журнале lorevpn-broker.",
                     "broker_no_handshake" => "Узел не ответил на VPN-рукопожатие. Проверь доступность UDP-порта узла.",
                     "broker_windows_no_handshake" => "Туннель запущен, но VPN-сервер не ответил на рукопожатие.",
+                    "broker_no_traffic" when OperatingSystem.IsWindows() && failure.InnerException is { } cause =>
+                        $"Проверка API через VPN не прошла ({FailureLog.Code(cause)}). Настройки → Журнал сбоев.",
                     "broker_no_traffic" => "Рукопожатие прошло, но запрос через VPN не дошёл до API L0reVPN.",
                     "broker_awg_missing" => "Служба AmneziaWG отсутствует. Установи полную сборку L0reVPN.",
                     "broker_awg_start" => "Windows не смогла запустить туннель AmneziaWG.",

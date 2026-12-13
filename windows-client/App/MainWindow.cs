@@ -146,7 +146,10 @@ internal sealed class MainWindow : Window
         catch (Exception problem) when (problem is HttpRequestException or IOException or
             OperationCanceledException or InvalidDataException or FormatException or System.Text.Json.JsonException or
             System.Security.Cryptography.CryptographicException)
-        { return; }
+        {
+            if (!lifetime.IsCancellationRequested) FailureLog.Write(FailureStage.UpdateCheck, problem);
+            return;
+        }
         if (release is null || lifetime.IsCancellationRequested) return;
 
         RestoreFromTray();
@@ -171,6 +174,7 @@ internal sealed class MainWindow : Window
                 UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidDataException)
             {
                 if (download.IsCancellationRequested) return;
+                FailureLog.Write(FailureStage.UpdateInstall, problem);
                 status.Text = problem switch
                 {
                     InvalidDataException => "Проверка целостности не пройдена. Установка отменена.",
@@ -693,6 +697,8 @@ internal sealed class MainWindow : Window
             SavePreferred(view.ConnectedServer);
         };
         preferences.Children.Add(restore);
+        if (OperatingSystem.IsWindows())
+            preferences.Children.Add(Button("Журнал сбоев", OpenFailureLog));
         actions.Children.Add(Button("Устройства", () => DoAsync(async () =>
         {
             var devices = await controller.DevicesAsync(lifetime.Token);
@@ -713,6 +719,26 @@ internal sealed class MainWindow : Window
             await controller.LogoutAsync(lifetime.Token);
         })));
         return Pair(Card(preferences, 15), Card(actions, 15));
+    }
+
+    private async Task OpenFailureLog()
+    {
+        if (!File.Exists(FailureLog.FilePath))
+        {
+            await MessageDialog("Журнал сбоев", "Ошибок пока не записано. Журнал появится после первого сбоя.");
+            return;
+        }
+        try
+        {
+            var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"))
+            { UseShellExecute = false };
+            start.ArgumentList.Add(FailureLog.FilePath);
+            using var editor = System.Diagnostics.Process.Start(start);
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        {
+            await MessageDialog("Журнал сбоев", @"Открой файл через Win + R — %LOCALAPPDATA%\L0reVPN\failures.log");
+        }
     }
 
     internal Control DrawAuthor()

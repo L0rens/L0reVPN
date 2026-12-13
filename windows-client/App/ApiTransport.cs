@@ -49,14 +49,14 @@ internal static class ApiTransport
             return handler;
         }
 
-        var routes = new List<HttpMessageHandler> { Route(null) };
+        var routes = new List<(ApiRoute, HttpMessageHandler)>();
         if (api.IdnHost.Equals("dac3bd1e7d9350b4.c30.vm.mydomain.zone", StringComparison.OrdinalIgnoreCase))
         {
-            // Keep the HTTPS hostname and certificate checks even when the tunnel DNS is still starting.
-            routes.Add(Route(IPAddress.Parse("132.243.254.202")));
-            if (IPAddress.TryParse(relayIp, out var relay)) routes.Add(Route(relay));
+            routes.Add((ApiRoute.Direct, Route(IPAddress.Parse("132.243.254.202"))));
+            if (IPAddress.TryParse(relayIp, out var relay)) routes.Add((ApiRoute.Relay, Route(relay)));
         }
-        return new HttpClient(new ApiRoutes(api, routes.ToArray())) { Timeout = TimeSpan.FromSeconds(12) };
+        routes.Add((ApiRoute.Dns, Route(null)));
+        return new HttpClient(new TunnelRoutes(api, routes.ToArray())) { Timeout = TimeSpan.FromSeconds(10) };
     }
 
     private static SocketsHttpHandler CreateHandler() => new()
@@ -174,6 +174,63 @@ internal sealed class ApiRoutes : HttpMessageHandler
     {
         if (disposing)
             foreach (var route in routes) route.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
+// Only used after the broker establishes the tunnel. Let the controller decide
+// whether a request is safe to repeat. Each transport call sends exactly once.
+internal sealed class TunnelRoutes : HttpMessageHandler
+{
+    private readonly Uri api;
+    private readonly (ApiRoute Kind, HttpMessageInvoker Client)[] routes;
+    private int index;
+
+    internal TunnelRoutes(Uri api, params (ApiRoute Kind, HttpMessageHandler Handler)[] paths)
+    {
+        this.api = api;
+        routes = paths.Select(p => (p.Kind, new HttpMessageInvoker(p.Handler))).ToArray();
+    }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        if (request.RequestUri is not { Scheme: "https" } target || target.Port != api.Port ||
+            !target.IdnHost.Equals(api.IdnHost, StringComparison.OrdinalIgnoreCase))
+            throw new HttpRequestException("unexpected_api_origin");
+        var current = Volatile.Read(ref index);
+        var route = routes[current];
+        var stage = target.AbsolutePath switch
+        {
+            "/api/connections/validate" => FailureStage.Validate,
+            "/api/connections/heartbeat" => FailureStage.Heartbeat,
+            _ => FailureStage.Api
+        };
+        void Failed(Exception failure)
+        {
+            FailureLog.Write(stage, failure, route.Kind);
+            Interlocked.CompareExchange(ref index, (current + 1) % routes.Length, current);
+        }
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(7));
+            var response = await route.Client.SendAsync(request, timeout.Token);
+            if (response.StatusCode is HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable
+                or HttpStatusCode.GatewayTimeout)
+                Failed(new HttpRequestException(null, null, response.StatusCode));
+            return response;
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or OperationCanceledException or IOException)
+        {
+            Failed(e);
+            if (e is IOException) throw new HttpRequestException("tunnel_io", e);
+            throw;
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) foreach (var route in routes) route.Client.Dispose();
         base.Dispose(disposing);
     }
 }

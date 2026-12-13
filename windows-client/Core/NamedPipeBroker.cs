@@ -10,6 +10,21 @@ public sealed class NamedPipeBroker : ILocalBroker
 
     public async Task SendAsync(BrokerRequest request, CancellationToken cancellationToken)
     {
+        try { await ExchangeAsync(request, cancellationToken); }
+        catch (Exception failure) when (!cancellationToken.IsCancellationRequested)
+        {
+            FailureLog.Write(request.Action switch
+            {
+                "up" => FailureStage.TunnelStart,
+                "down" => FailureStage.TunnelStop,
+                _ => FailureStage.Heartbeat
+            }, failure);
+            throw;
+        }
+    }
+
+    private static async Task ExchangeAsync(BrokerRequest request, CancellationToken cancellationToken)
+    {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var pipe = new NamedPipeClientStream(".", WireContract.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
