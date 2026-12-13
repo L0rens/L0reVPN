@@ -72,6 +72,7 @@ internal class VpnController(private val app: Application) {
     private var latencyProbe: Job? = null
     private val tunnel = object : Tunnel {
         override fun getName() = "l0revpn"
+        override fun isIpv4ResolutionPreferred() = true
         override fun onStateChange(newState: Tunnel.State) {
             val reportedTunnel = this
             if (newState == Tunnel.State.DOWN) scope.launch {
@@ -209,9 +210,10 @@ internal class VpnController(private val app: Application) {
         return node.copy(ping = measureTcp(address, port))
     }
 
-    private suspend fun measureTcp(address: String, port: Int): Int? = runInterruptible {
+    private suspend fun measureTcp(address: String, port: Int, source: String? = null): Int? = runInterruptible {
         try {
             Socket().use { socket ->
+                if (source != null) socket.bind(InetSocketAddress(source, 0))
                 val start = System.nanoTime()
                 socket.connect(InetSocketAddress(address, port), 1_000)
                 ((System.nanoTime() - start) / 1_000_000L).toInt()
@@ -260,8 +262,8 @@ internal class VpnController(private val app: Application) {
         val server = state.value.selected ?: throw ApiFailure(503, "server_unavailable")
         latencyProbe?.cancel()
         stopActive()
-        startMonitor()
         try {
+            startMonitor()
             connectWithRetry(server)
             heartbeat = scope.launch { heartbeatLoop() }
         } catch (failure: Exception) {
@@ -324,14 +326,18 @@ internal class VpnController(private val app: Application) {
                     setTransportPacketMagicHeader(profile.getLong("h4"))
                 }
             }.build())
-            .addPeer(Peer.Builder().parseEndpoint(lease.endpoint).parsePublicKey(lease.serverKey)
+            .addPeer(Peer.Builder().parseEndpoint(tunnelEndpoint(lease.endpoint)).parsePublicKey(lease.serverKey)
                 .parseAllowedIPs(lease.routes).setPersistentKeepalive(lease.keepalive).build())
             .build()
         if (backend.setState(tunnel, Tunnel.State.UP, config) != Tunnel.State.UP) throw ApiFailure(503, "server_unavailable")
         val serverKey = Key.fromBase64(lease.serverKey)
-        val deadline = System.nanoTime() + 8_000_000_000
+        val deadline = System.nanoTime() + 18_000_000_000
+        val tunnelDns = lease.dns.substringBefore(',').trim()
+        val tunnelSource = lease.addresses.substringBefore(',').substringBefore('/').trim()
         while ((backend.getStatistics(tunnel).peer(serverKey)?.latestHandshakeEpochMillis() ?: 0L) == 0L) {
-            if (System.nanoTime() > deadline) throw ApiFailure(503, "server_unavailable")
+            if (System.nanoTime() > deadline) throw ApiFailure(503, "tunnel_no_handshake")
+            if (ipv4Address.matches(tunnelDns) && ipv4Address.matches(tunnelSource) &&
+                measureTcp(tunnelDns, 53, tunnelSource) != null) break
             delay(350)
         }
         stateFlow.update { it.copy(stage = Stage.Connected, selected = server, connectedAt = Instant.now()) }
@@ -438,6 +444,7 @@ internal class VpnController(private val app: Application) {
             "device_revoked", "device_registration_denied", "peer_revoked", "peer_unavailable" -> "Доступ устройства отозван или сеанс закончился."
             "rate_limit" -> "Слишком много запросов. Повторите через минуту."
             "server_unavailable", "server_not_found" -> "Сервер недоступен. Выберите другой или повторите позже."
+            "tunnel_no_handshake" -> "VPN запущен, но сервер не ответил на рукопожатие."
             else -> "Не удалось выполнить запрос. Проверьте интернет и повторите."
         }
         stateFlow.update {

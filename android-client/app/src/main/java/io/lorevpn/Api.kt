@@ -1,6 +1,7 @@
 package io.lorevpn
 
 import okhttp3.HttpUrl
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -10,6 +11,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.IOException
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 internal fun obj(vararg values: Pair<String, Any>): JSONObject = JSONObject(mapOf(*values))
@@ -19,11 +22,7 @@ internal class ApiFailure(val code: Int, val detail: String) : IOException(detai
 
 internal class Api(
     private val vault: CredentialStore, val origin: HttpUrl,
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .callTimeout(10, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build(),
+    private val client: OkHttpClient = apiClient(origin),
 ) {
     private var access: String? = null
     private val json = "application/json".toMediaType()
@@ -98,6 +97,25 @@ internal class Api(
             return if (text.isBlank()) JSONObject() else JSONTokener(text).nextValue()
         }
     }
+}
+
+private fun apiClient(origin: HttpUrl): OkHttpClient {
+    val builder = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .callTimeout(14, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+    if (origin == apiOrigin(BuildConfig.API_URL) && BuildConfig.API_RELAY_IP.isNotBlank()) {
+        val relay = InetAddress.getByName(BuildConfig.API_RELAY_IP)
+        builder.dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                if (hostname != origin.host) return Dns.SYSTEM.lookup(hostname)
+                val resolved = try { Dns.SYSTEM.lookup(hostname) } catch (_: UnknownHostException) { emptyList() }
+                return (resolved.take(1) + relay + resolved.drop(1)).distinct()
+            }
+        })
+    }
+    return builder.build()
 }
 
 internal fun apiOrigin(text: String): HttpUrl? {

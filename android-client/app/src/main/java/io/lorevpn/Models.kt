@@ -61,5 +61,16 @@ internal const val MAX_ATTEMPTS = 3
 internal fun heartbeatRequiresReconnect(old: Lease, endpoint: String, key: String) =
     old.endpoint != endpoint || old.serverKey != key
 
+private val managedEndpointPattern = Regex("""(\d{1,3})-(\d{1,3})-(\d{1,3})-(\d{1,3})\.sslip\.io:(\d{1,5})""",
+    RegexOption.IGNORE_CASE)
+
+internal fun tunnelEndpoint(endpoint: String): String {
+    val match = managedEndpointPattern.matchEntire(endpoint) ?: return endpoint
+    val octets = match.groupValues.subList(1, 5)
+    if (octets.any { it.toInt() !in 0..255 || it != it.toInt().toString() }) return endpoint
+    val port = match.groupValues[5]
+    return if (port.toInt() in 1..65535) octets.joinToString(".") + ":" + port else endpoint
+}
+
 internal fun accessStage(subscription: String): Stage =
     if (subscription == "active") Stage.Disconnected else Stage.SubscriptionExpired

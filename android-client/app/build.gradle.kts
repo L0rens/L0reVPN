@@ -14,9 +14,10 @@ android {
         applicationId = "io.lorevpn"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         buildConfigField("String", "API_URL", quoted(providers.gradleProperty("vpnApiUrl").orElse("").get()))
+        buildConfigField("String", "API_RELAY_IP", quoted(providers.gradleProperty("vpnApiRelayIp").orElse("").get()))
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {
@@ -35,7 +36,11 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.02.00"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
-    implementation("com.zaneschepke:amneziawg-android:1.2.2")
+    implementation("com.zaneschepke:amneziawg-android:2.1.0") {
+        exclude(group = "com.zaneschepke", module = "hevtunnel")
+    }
+    // The dependency supplies a JNI wrapper. The client does not use its Android UI dependencies.
+    runtimeOnly("com.zaneschepke:hevtunnel:1.0.1") { isTransitive = false }
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")

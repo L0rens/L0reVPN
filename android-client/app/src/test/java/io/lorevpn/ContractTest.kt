@@ -25,4 +25,12 @@ class ContractTest {
         assertTrue(heartbeatRequiresReconnect(lease, lease.endpoint, "new"))
         assertEquals(3, MAX_ATTEMPTS)
     }
+
+    @Test fun onlyCanonicalManagedEndpointsBypassDns() {
+        assertEquals("13.140.197.161:51820", tunnelEndpoint("13-140-197-161.sslip.io:51820"))
+        assertEquals("vpn.example.com:51820", tunnelEndpoint("vpn.example.com:51820"))
+        assertEquals("[2001:db8::1]:51820", tunnelEndpoint("[2001:db8::1]:51820"))
+        assertEquals("013-140-197-161.sslip.io:51820", tunnelEndpoint("013-140-197-161.sslip.io:51820"))
+        assertEquals("13-140-197-256.sslip.io:51820", tunnelEndpoint("13-140-197-256.sslip.io:51820"))
+    }
 }
