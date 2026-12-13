@@ -118,7 +118,7 @@ public static class WireContract
             [Interface]
             PrivateKey = {privateKey}
             Address = {addr4}, {addr6}
-            DNS = {dns}
+            DNS = 1.1.1.1, 1.0.0.1
             { (mtu is int value ? $"MTU = {value}" : "") }
             {lease.Amnezia?.Config()}
 
