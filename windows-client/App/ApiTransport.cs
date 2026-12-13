@@ -1,5 +1,5 @@
 using System.Net;
-using System.Net.NetworkInformation;
+using System.Runtime.Versioning;
 using LoreVpn.Core;
 using System.Net.Http.Json;
 using System.Net.Sockets;
@@ -28,6 +28,7 @@ internal static class ApiTransport
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
     }
 
+    [SupportedOSPlatform("windows")]
     internal static HttpClient CreateTunnelClient(Uri api, ClientLease lease, string relayIp)
     {
         var source = IPAddress.Parse(lease.Addresses[0].Split('/')[0]);
@@ -36,15 +37,29 @@ internal static class ApiTransport
         {
             var handler = CreateHandler();
             handler.UseProxy = false;
+            handler.ConnectTimeout = TimeSpan.FromSeconds(10);
             handler.PooledConnectionLifetime = TimeSpan.Zero;
             handler.ConnectCallback = async (context, ct) =>
             {
                 var endpoint = context.DnsEndPoint;
                 if (!endpoint.Host.Equals(api.IdnHost, StringComparison.OrdinalIgnoreCase) || endpoint.Port != api.Port)
                     throw new HttpRequestException("unexpected_api_origin");
-                var ip = destination ?? (await Dns.GetHostAddressesAsync(endpoint.Host, AddressFamily.InterNetwork, ct))
-                    .FirstOrDefault() ?? throw new HttpRequestException("api_dns_failed");
-                return await OpenSocketAsync(new IPEndPoint(ip, endpoint.Port), ct, source);
+                var kind = destination == null ? ApiRoute.Dns :
+                    destination.ToString() == relayIp ? ApiRoute.Relay : ApiRoute.Direct;
+                var stage = destination == null ? FailureStage.Resolve : FailureStage.Tcp;
+                try
+                {
+                    var ip = destination ?? (await Dns.GetHostAddressesAsync(endpoint.Host, AddressFamily.InterNetwork, ct))
+                        .FirstOrDefault() ?? throw new HttpRequestException("api_dns_failed");
+                    stage = FailureStage.Tcp;
+                    var socket = await TunnelSocket.ConnectAsync(source, new IPEndPoint(ip, endpoint.Port), ct);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch (Exception error) when (error is SocketException or IOException or OperationCanceledException or HttpRequestException)
+                {
+                    FailureLog.Write(stage, error, kind);
+                    throw;
+                }
             };
             return handler;
         }
@@ -56,7 +71,7 @@ internal static class ApiTransport
             if (IPAddress.TryParse(relayIp, out var relay)) routes.Add((ApiRoute.Relay, Route(relay)));
         }
         routes.Add((ApiRoute.Dns, Route(null)));
-        return new HttpClient(new TunnelRoutes(api, routes.ToArray())) { Timeout = TimeSpan.FromSeconds(10) };
+        return new HttpClient(new TunnelRoutes(api, routes.ToArray())) { Timeout = TimeSpan.FromSeconds(14) };
     }
 
     private static SocketsHttpHandler CreateHandler() => new()
@@ -70,24 +85,11 @@ internal static class ApiTransport
         PooledConnectionLifetime = TimeSpan.FromSeconds(30),
     };
 
-    private static async ValueTask<Stream> OpenSocketAsync(IPEndPoint endpoint, CancellationToken cancellationToken, IPAddress? source = null)
+    private static async ValueTask<Stream> OpenSocketAsync(IPEndPoint endpoint, CancellationToken cancellationToken)
     {
         var socket = new Socket(endpoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
         {
-            if (source != null)
-            {
-                var adapter = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(candidate =>
-                    candidate.Name.Equals(WireContract.InterfaceName, StringComparison.OrdinalIgnoreCase)
-                    && candidate.OperationalStatus == OperationalStatus.Up);
-                var properties = adapter?.GetIPProperties();
-                if (properties?.GetIPv4Properties() is not { } ipv4 ||
-                    !properties.UnicastAddresses.Any(entry => entry.Address.Equals(source)))
-                    throw new HttpRequestException("tunnel_adapter_not_ready");
-                const SocketOptionName ipUnicastInterface = (SocketOptionName)31;
-                socket.SetSocketOption(SocketOptionLevel.IP, ipUnicastInterface, IPAddress.HostToNetworkOrder(ipv4.Index));
-                socket.Bind(new IPEndPoint(source, 0));
-            }
             await socket.ConnectAsync(endpoint, cancellationToken);
             return new NetworkStream(socket, ownsSocket: true);
         }
@@ -213,7 +215,7 @@ internal sealed class TunnelRoutes : HttpMessageHandler
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(7));
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
             var response = await route.Client.SendAsync(request, timeout.Token);
             if (response.StatusCode is HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable
                 or HttpStatusCode.GatewayTimeout)

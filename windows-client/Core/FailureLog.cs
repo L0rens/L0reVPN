@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace LoreVpn.Core;
 
-public enum FailureStage { Client, Connect, TunnelStart, Validate, Heartbeat, TunnelStop, UpdateCheck, UpdateInstall, Api }
+public enum FailureStage { Client, Connect, TunnelStart, Validate, Heartbeat, TunnelStop, UpdateCheck, UpdateInstall, Api, Resolve, Tcp }
 public enum ApiRoute { None, Dns, Direct, Relay }
 
 public static class FailureLog
@@ -31,7 +31,9 @@ public static class FailureLog
         {
             if (cause is SocketException socket) return $"SOCKET_{socket.NativeErrorCode}";
             if (cause is AuthenticationException) return "TLS";
-            if (cause is HttpRequestException { Message: "tunnel_adapter_not_ready" }) return "ADAPTER_NOT_READY";
+            if (cause.Message == "tunnel_adapter_not_ready") return "ADAPTER_NOT_READY";
+            if (cause.Message == "tunnel_duplicate_address") return "DUPLICATE_ADDRESS";
+            if (cause.Message == "tunnel_source_mismatch") return "WRONG_SOURCE";
             if (cause is HttpRequestException { Message: "api_dns_failed" }) return "DNS";
             if (cause is Win32Exception native) return $"WIN32_{native.NativeErrorCode}";
         }

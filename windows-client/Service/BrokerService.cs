@@ -232,23 +232,14 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
         var source = IPAddress.Parse(lease.Addresses[0].Split('/')[0]);
         try
         {
-            var adapter = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(candidate =>
-                candidate.Name.Equals(WireContract.InterfaceName, StringComparison.OrdinalIgnoreCase));
-            if (adapter is null || adapter.OperationalStatus != OperationalStatus.Up) return false;
-            var properties = adapter.GetIPProperties();
-            if (properties.GetIPv4Properties() is not { } ipv4 ||
-                !properties.UnicastAddresses.Any(entry => entry.Address.Equals(source))) return false;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(1));
-            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            const SocketOptionName ipUnicastInterface = (SocketOptionName)31; // Windows IP_UNICAST_IF
-            socket.SetSocketOption(SocketOptionLevel.IP, ipUnicastInterface, IPAddress.HostToNetworkOrder(ipv4.Index));
-            socket.Bind(new IPEndPoint(source, 0));
-            await socket.ConnectAsync(IPAddress.Parse(lease.Dns[0]), 53, timeout.Token);
+            using var socket = await TunnelSocket.ConnectAsync(source,
+                new IPEndPoint(IPAddress.Parse(lease.Dns[0]), 53), timeout.Token);
             return true;
         }
         catch (Exception problem) when (!ct.IsCancellationRequested &&
-            problem is NetworkInformationException or SocketException or OperationCanceledException)
+            problem is NetworkInformationException or IOException or SocketException or OperationCanceledException)
         {
             return false;
         }
