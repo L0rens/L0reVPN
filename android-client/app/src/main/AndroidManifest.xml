@@ -6,7 +6,9 @@
     <application
         android:name=".VpnApp"
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="L0reVPN"
+        android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true">

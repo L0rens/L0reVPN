@@ -29,8 +29,9 @@ cp -r --preserve=mode "$root/publish/app/." /opt/lorevpn/
 # A build can inherit a private umask. The desktop user needs to read and run it.
 chmod -R a+rX,go-w /opt/lorevpn
 ln -sfn /opt/lorevpn/LoreVpn /usr/local/bin/lorevpn
-install -d -m 0755 /usr/local/share/applications /usr/local/share/icons/hicolor/32x32/apps
-install -m 0644 "$root/publish/app/icon.png" /usr/local/share/icons/hicolor/32x32/apps/lorevpn.png
+install -d -m 0755 /usr/local/share/applications /usr/local/share/icons/hicolor/{32x32,256x256}/apps
+install -m 0644 "$root/publish/app/icon-32.png" /usr/local/share/icons/hicolor/32x32/apps/lorevpn.png
+install -m 0644 "$root/publish/app/icon.png" /usr/local/share/icons/hicolor/256x256/apps/lorevpn.png
 install -m 0644 /dev/stdin /usr/local/share/applications/lorevpn.desktop <<'ENTRY'
 [Desktop Entry]
 Type=Application

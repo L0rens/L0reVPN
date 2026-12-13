@@ -13,7 +13,7 @@
     <AssemblyMetadata Include="L0reVpn.ApiRelayIp" Value="$(VpnApiRelayIp)" />
     <AvaloniaResource Include="Fonts/**" />
     <EmbeddedResource Include="icon.png" />
-    <None Update="icon.png" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="icon.png;icon-32.png" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="../../assets/client/drawable-nodpi/tai.webp" LogicalName="L0reVPN.Tai.webp" />
     <EmbeddedResource Include="NightScene.webp" LogicalName="L0reVPN.NightScene.webp" />
     <InternalsVisibleTo Include="LoreVpn.Tests" />
