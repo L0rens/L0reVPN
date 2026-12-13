@@ -90,6 +90,24 @@ func validEndpoint(value string) bool {
 	return err == nil && port == strconv.Itoa(number) && number > 0 && number <= 65535
 }
 
+// Node enrollment encodes the node's IPv4 address in its sslip.io hostname.
+// Keep other DNS names intact, since their addresses can legitimately change.
+func literalSslipEndpoint(endpoint string) string {
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return endpoint
+	}
+	encoded, ok := strings.CutSuffix(strings.ToLower(host), ".sslip.io")
+	if !ok {
+		return endpoint
+	}
+	address, err := netip.ParseAddr(strings.ReplaceAll(encoded, "-", "."))
+	if err != nil || !address.Is4() {
+		return endpoint
+	}
+	return net.JoinHostPort(address.String(), port)
+}
+
 func validAddresses(values []string) bool {
 	if len(values) != 2 {
 		return false
@@ -126,7 +144,7 @@ func renderConfig(spec *lease, key string, includeDNS bool) string {
 		dns += fmt.Sprintf("Jc = %d\nJmin = %d\nJmax = %d\nS1 = %d\nS2 = %d\nH1 = %d\nH2 = %d\nH3 = %d\nH4 = %d\n", p.Jc, p.Jmin, p.Jmax, p.S1, p.S2, p.H1, p.H2, p.H3, p.H4)
 	}
 	return fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = %s\n%s\n[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = %s\nPersistentKeepalive = 25\n",
-		key, strings.Join(spec.Addresses, ", "), dns, spec.ServerKey, spec.Endpoint, strings.Join(spec.AllowedIPs, ", "))
+		key, strings.Join(spec.Addresses, ", "), dns, spec.ServerKey, literalSslipEndpoint(spec.Endpoint), strings.Join(spec.AllowedIPs, ", "))
 }
 
 func readFrame(reader io.Reader) (request, error) {

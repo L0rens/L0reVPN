@@ -42,6 +42,20 @@ func TestValidationAndFrameLimit(t *testing.T) {
 	}
 }
 
+func TestRenderConfigUsesTheAddressEncodedInAnSslipHostname(t *testing.T) {
+	spec, key := testLease(time.Now().Add(time.Minute))
+	for endpoint, want := range map[string]string{
+		"13-140-197-161.sslip.io:51820": "13.140.197.161:51820",
+		"example.sslip.io:51820":        "example.sslip.io:51820",
+		"lt.vpn.test:51820":             "lt.vpn.test:51820",
+	} {
+		spec.Endpoint = endpoint
+		if !strings.Contains(renderConfig(spec, key, false), "Endpoint = "+want+"\n") {
+			t.Errorf("incorrect endpoint for %s", endpoint)
+		}
+	}
+}
+
 func TestRoutesDNSAndCleanup(t *testing.T) {
 	for _, mode := range []string{"resolved", "networkmanager"} {
 		t.Run(mode, func(t *testing.T) {
