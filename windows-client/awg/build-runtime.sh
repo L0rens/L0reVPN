@@ -18,7 +18,7 @@ unzip -p "$scratch/wintun.zip" wintun/bin/amd64/wintun.dll > "$output/wintun.dll
 unzip -p "$scratch/wintun.zip" wintun/LICENSE.txt > "$output/wintun-LICENSE.txt"
 curl -fsSL --retry 2 -o "$scratch/awg.zip" https://github.com/amnezia-vpn/amneziawg-tools/releases/download/v3.1.20260812/windows-amneziawg-tools.zip
 printf '%s  %s\n' 72814f64d818065b3063da4b052661cd48b25b1e6f1fd35c4165939134b02f7a "$scratch/awg.zip" | sha256sum -c -
-unzip -p "$scratch/awg.zip" '*/awg.exe' > "$output/awg.exe"
+unzip -p "$scratch/awg.zip" windows-amneziawg-tools/x64/awg.exe > "$output/awg.exe"
 test -s "$output/awg.exe"
 cp "$scratch/source/README.md" "$output/amneziawg-windows-NOTICE.md"
 cat > "$output/SOURCE.txt" <<MANIFEST

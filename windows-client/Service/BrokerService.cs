@@ -23,6 +23,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
     private bool installed;
     private bool amneziaInstalled;
     private const string AmneziaService = "AmneziaWGTunnel$l0revpn";
+    private const string AmneziaStatusPipe = @"ProtectedPrefix\Administrators\AmneziaWG\" + WireContract.InterfaceName;
     private string RuntimeDirectory => Path.Combine(AppContext.BaseDirectory, "awg-runtime");
     private bool HasAmneziaRuntime => File.Exists(Path.Combine(RuntimeDirectory, "lorevpn-awg-service.exe")) &&
         File.Exists(Path.Combine(RuntimeDirectory, "awg.exe")) && File.Exists(Path.Combine(RuntimeDirectory, "wintun.dll"));
@@ -107,6 +108,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
                 {
                     "amneziawg_runtime_missing" => "broker_awg_missing",
                     "amneziawg_start_failed" => "broker_awg_start",
+                    "amneziawg_status_failed" => "broker_awg_status",
                     "wireguard_handshake_timeout" => "broker_windows_no_handshake",
                     "invalid_lease" => "broker_invalid_lease",
                     _ => "broker_failure",
@@ -168,27 +170,41 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             await RunAsync("wireguard.exe", ["/installtunnelservice", ConfigPath], ct);
         }
         var stopwatch = Stopwatch.StartNew();
+        var statusAvailable = false;
         do
         {
             await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
-            if (await HasHandshakeAsync(lease.ServerPublicKey, ct)) return;
+            try
+            {
+                if (await HasHandshakeAsync(lease.ServerPublicKey, ct)) return;
+                statusAvailable = true;
+            }
+            catch (Exception problem) when (!ct.IsCancellationRequested &&
+                problem is IOException or System.TimeoutException or OperationCanceledException)
+            {
+                // The tunnel service can report Running before it opens its status pipe.
+            }
         } while (stopwatch.Elapsed < TimeSpan.FromSeconds(14));
+        var unavailable = amneziaInstalled && !statusAvailable;
         await RemoveTunnelAsync(ct);
-        throw new IOException("wireguard_handshake_timeout");
+        throw new IOException(unavailable ? "amneziawg_status_failed" : "wireguard_handshake_timeout");
     }
 
     private async Task<bool> HasHandshakeAsync(string key, CancellationToken ct)
     {
-        try
+        if (amneziaInstalled)
         {
-            var args = new[] { "show", WireContract.InterfaceName, "latest-handshakes" };
-            var output = amneziaInstalled
-                ? await RunExecutableAsync(Path.Combine(RuntimeDirectory, "awg.exe"), args, ct)
-                : await RunAsync("wg.exe", args, ct);
-            return output.Split('\n').Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-                .Any(parts => parts.Length == 2 && parts[0] == key && long.TryParse(parts[1], out var value) && value > 0);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+            using var pipe = new NamedPipeClientStream(".", AmneziaStatusPipe, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await pipe.ConnectAsync(1000, timeout.Token);
+            await pipe.WriteAsync("get=1\n\n"u8.ToArray(), timeout.Token);
+            using var reader = new StreamReader(pipe);
+            return await AmneziaStatus.ReadHandshakeAsync(reader, key, timeout.Token);
         }
-        catch (IOException) { return false; }
+        var output = await RunAsync("wg.exe", ["show", WireContract.InterfaceName, "latest-handshakes"], ct);
+        return output.Split('\n').Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Any(parts => parts.Length == 2 && parts[0] == key && long.TryParse(parts[1], out var value) && value > 0);
     }
 
     private async Task RemoveTunnelAsync(CancellationToken ct)
