@@ -61,7 +61,7 @@ public sealed class VpnApi(Uri origin, ISecretStore secrets, HttpClient http)
             deviceName = Environment.MachineName,
             platform = OperatingSystem.IsWindows() ? "windows" : "linux",
             platformVersion = Environment.OSVersion.VersionString,
-            appVersion = "0.1.0",
+            appVersion = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3),
             publicKey
         }, ct);
 

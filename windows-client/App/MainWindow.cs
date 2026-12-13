@@ -565,7 +565,7 @@ internal sealed class MainWindow : Window
             else await DoAsync(async () =>
             {
                 await controller.ConnectAsync(node.Id, lifetime.Token);
-                if (controller.Current.Stage == VpnStage.Connected) SavePreferred(node.Id);
+                if (controller.Current.Stage == VpnStage.Connected) SavePreferred(controller.Current.ConnectedServer);
             });
         });
         item.IsEnabled = !busy && !IsConnecting;

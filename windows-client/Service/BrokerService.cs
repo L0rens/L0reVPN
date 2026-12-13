@@ -105,7 +105,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
                 }
                 response = new BrokerResult(true);
             }
-            catch (Exception problem) when (problem is FormatException or IOException or Win32Exception or OperationCanceledException)
+            catch (Exception problem) when (problem is FormatException or IOException or Win32Exception or OperationCanceledException or InvalidOperationException)
             {
                 var code = problem.Message switch
                 {
@@ -137,7 +137,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             {
                 if (installed && expiresAt <= DateTimeOffset.UtcNow) await RemoveTunnelAsync(ct);
             }
-            catch (Exception problem) when (problem is IOException or Win32Exception)
+            catch (Exception problem) when (problem is IOException or Win32Exception or InvalidOperationException)
             { logger.LogError("The WireGuard lease expired and teardown will be retried"); }
             finally { tunnelLock.Release(); }
         }
@@ -285,7 +285,14 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             {
                 if (status != ServiceControllerStatus.Stopped)
                 {
-                    if (status != ServiceControllerStatus.StopPending) service.Stop();
+                    if (status != ServiceControllerStatus.StopPending)
+                    {
+                        try { service.Stop(); }
+                        catch (InvalidOperationException failure) when (failure.InnerException is Win32Exception { NativeErrorCode: 1062 })
+                        {
+                            // The tunnel exited between the status query and Stop.
+                        }
+                    }
                     try
                     {
                         await Task.Run(() => service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(6)), ct);

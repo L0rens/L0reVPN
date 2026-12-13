@@ -11,6 +11,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ApiTest {
+    @Test fun restoreOnlyOnTransportOrNodeFailure() {
+        assertTrue(canRestoreTunnel(ApiFailure(503, "tunnel_no_handshake")))
+        assertTrue(canRestoreTunnel(java.net.SocketTimeoutException()))
+        for (code in listOf(401, 403, 409, 429)) assertFalse(canRestoreTunnel(ApiFailure(code, "denied")))
+        assertFalse(canRestoreTunnel(kotlinx.coroutines.CancellationException()))
+    }
+
     @Test fun sessionCheckRetriesTransportButNotRevocation() = kotlinx.coroutines.runBlocking {
         var calls = 0
         val expiry = java.time.Instant.now().plusSeconds(90)

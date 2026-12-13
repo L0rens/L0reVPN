@@ -33,6 +33,12 @@ internal suspend fun <T> sessionCheck(expiry: java.time.Instant, request: () -> 
     }
 }
 
+internal fun canRestoreTunnel(failure: Exception): Boolean = when (failure) {
+    is ApiFailure -> failure.code in 502..504
+    is IOException -> true
+    else -> false
+}
+
 internal class Api(
     private val vault: CredentialStore, val origin: HttpUrl,
     private val client: OkHttpClient = apiClient(origin),

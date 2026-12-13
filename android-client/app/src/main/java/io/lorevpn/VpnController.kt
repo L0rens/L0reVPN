@@ -252,11 +252,29 @@ internal class VpnController(private val app: Application) {
 
     fun connect() = submit {
         val server = state.value.selected ?: throw ApiFailure(503, "server_unavailable")
+        val previous = active?.server
+        if (previous == server) return@submit
+        if (previous != null) {
+            stateFlow.update { it.copy(selected = previous) }
+            loadCatalog()
+            if (active == null) return@submit
+            if (state.value.nodes.none { it.id == server && it.status == "online" }) {
+                stateFlow.update { it.copy(selected = previous, error = "Новый узел недоступен. Остались на прежнем.") }
+                return@submit
+            }
+        }
         latencyProbe?.cancel()
         stopActive()
         try {
             startMonitor()
-            connectWithRetry(server)
+            try {
+                connectWithRetry(server, switching = previous != null)
+            } catch (failure: Exception) {
+                if (previous == null || !canRestoreTunnel(failure)) throw failure
+                attemptedDown()
+                connectWithRetry(previous, reconnect = true)
+                stateFlow.update { it.copy(error = "Смена узла не удалась. Вернулись на прежний.") }
+            }
             heartbeat = scope.launch { heartbeatLoop() }
         } catch (failure: Exception) {
             stopActive()
@@ -265,7 +283,7 @@ internal class VpnController(private val app: Application) {
         }
     }
 
-    private suspend fun connectWithRetry(server: String, reconnect: Boolean = false) {
+    private suspend fun connectWithRetry(server: String, reconnect: Boolean = false, switching: Boolean = false) {
         var last: Exception = ApiFailure(503, "server_unavailable")
         repeat(MAX_ATTEMPTS) { attempt ->
             stateFlow.update {
@@ -279,6 +297,7 @@ internal class VpnController(private val app: Application) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                if (switching) throw failure
                 last = failure
                 if (failure is ApiFailure && (failure.code in 400..499 || failure.detail == "tunnel_no_traffic")) throw failure
                 attemptedDown()

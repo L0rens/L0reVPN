@@ -118,12 +118,34 @@ public sealed class ClientTests
         Assert.Equal(new[] { "up", "down" }, tunnel.Requests.Select(r => r.Action));
     }
 
+    private static readonly Guid Alternative = Guid.NewGuid();
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SwitchKeepsOrRestoresPreviousTunnel(bool listed)
+    {
+        var tunnel = new MockBroker();
+        var server = new MockApi { AlternativeListed = listed };
+        var client = new VpnController(new TestSecrets(), tunnel, new HttpClient(server));
+        await client.LoginAsync("https://api.vpn.test", "member", "test", default);
+        await client.ConnectAsync(ServerId, default);
+        await client.ConnectAsync(Alternative, default);
+        Assert.Equal(VpnStage.Connected, client.Current.Stage);
+        Assert.Equal(ServerId, client.Current.ConnectedServer);
+        Assert.NotNull(client.Current.Message);
+        Assert.Equal(listed ? new[] { "up", "down", "up", "down", "up" } : new[] { "up" },
+            tunnel.Requests.Select(r => r.Action));
+        Assert.Equal(listed ? 2 : 1, server.Requests.Count(r => r.Path.EndsWith("/validate")));
+    }
+
     private sealed class MockBroker : ILocalBroker
     {
         public List<BrokerRequest> Requests { get; } = [];
         public Task SendAsync(BrokerRequest request, CancellationToken ct)
         {
             Requests.Add(request);
+            if (request.Lease?.ServerId == Alternative) throw new IOException("broker_no_handshake");
             return Task.CompletedTask;
         }
     }
@@ -139,7 +161,8 @@ public sealed class ClientTests
     {
         private readonly string wireKey = Lease().ServerPublicKey;
         public string Endpoint = "lt.vpn.test:51820";
-        public bool FailHeartbeatOnce, DenyValidation;
+        public bool FailHeartbeatOnce, DenyValidation, AlternativeListed;
+        private int sessions;
         public string Status = "active";
         public List<(string Path, bool Authorized)> Requests { get; } = [];
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -155,11 +178,16 @@ public sealed class ClientTests
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict)
                     { Content = JsonContent.Create(new { detail = "peer_unavailable" }) });
             var lease = Lease(Endpoint) with { ServerPublicKey = wireKey };
+            if (path.EndsWith("/client-session") && AlternativeListed && ++sessions == 2)
+                lease = lease with { ServerId = Alternative };
             object payload = path switch
             {
                 "/api/auth/login" => new { AccessToken = "access", RefreshToken = "refresh" },
                 "/api/me" => new Account(AccountId, "test-member"),
                 "/api/me/subscription" => new VpnSubscription(Status, DateTimeOffset.UtcNow.AddDays(1)),
+                "/api/servers" when AlternativeListed => new VpnNode[] {
+                    new(ServerId, "Same", "FI", "Helsinki", "online"),
+                    new(Alternative, "Same", "FI", "Helsinki", "online") },
                 "/api/servers" => new VpnNode[] { new(ServerId, "Test", "LT", "Vilnius", "online", ConnectedUsers: 0) },
                 "/api/devices/register" => new ClientDevice(DeviceId, "Test", null),
                 var provision when provision.EndsWith("/provision") => new { ClientSessionToken = "once" },

@@ -44,8 +44,28 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
     public Task RefreshAsync(CancellationToken ct) => RunAsync(() => LoadCatalogAsync(ct), ct);
     public Task ConnectAsync(Guid server, CancellationToken ct) => RunAsync(async () =>
     {
+        var previous = connected?.ServerId;
+        if (previous == server) return;
+        if (previous.HasValue)
+        {
+            // Keep the existing tunnel while checking that the target is still advertised.
+            await LoadCatalogAsync(ct);
+            if (connected is null) return;
+            if (current.Nodes?.Any(n => n.Id == server && n.Status == "online") != true)
+            {
+                Publish(current with { Message = "Новый узел недоступен. Остались на прежнем." });
+                return;
+            }
+        }
         await DropAsync(ct);
-        await AttemptAsync(server, false, ct);
+        try { await AttemptAsync(server, false, ct, switching: previous.HasValue); }
+        catch (Exception failure) when (previous.HasValue && !ct.IsCancellationRequested &&
+            (Transient(failure, ct) || failure is IOException and not ApiFailure))
+        {
+            // Provision a fresh lease. The old peer was revoked on disconnect.
+            await AttemptAsync(previous.Value, true, ct);
+            Publish(current with { Message = "Смена узла не удалась. Вернулись на прежний." });
+        }
     }, ct);
 
     public Task DisconnectAsync(CancellationToken ct) => RunAsync(async () =>
@@ -246,7 +266,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         }
     }
 
-    private async Task AttemptAsync(Guid server, bool reconnect, CancellationToken ct)
+    private async Task AttemptAsync(Guid server, bool reconnect, CancellationToken ct, bool switching = false)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -288,7 +308,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             {
                 try { await DropAsync(ct); }
                 catch (Exception cleanup) when (cleanup is IOException or TimeoutException) { }
-                if (failure is ApiFailure { Code: >= 400 and < 500 } || attempt >= 2 ||
+                if (switching || failure is ApiFailure { Code: >= 400 and < 500 } || attempt >= 2 ||
                     failure.Message.StartsWith("amneziawg_stopped_", StringComparison.Ordinal) ||
                     failure.Message is "broker_awg_missing" or "broker_awg_start" or "broker_awg_status" or "broker_invalid_lease" or
                         "broker_windows_no_handshake" or "broker_no_traffic")
@@ -358,6 +378,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             }
             else if (failure.Detail.StartsWith("vip_", StringComparison.Ordinal))
             {
+                await DropAsync(ct);
                 Publish(current with { Subscription = new(failure.Detail[4..], current.Subscription?.ExpiresAt),
                     Nodes = [], Stage = VpnStage.SubscriptionExpired, Message = null });
             }
