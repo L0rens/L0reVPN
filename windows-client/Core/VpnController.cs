@@ -312,6 +312,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                     "broker_tunnel_setup" => "Linux не смог поднять VPN-интерфейс. Подробности в журнале lorevpn-broker.",
                     "broker_no_handshake" => "Узел не ответил на VPN-рукопожатие. Проверь доступность UDP-порта узла.",
                     "broker_failure" => "Системная служба VPN не выполнила команду.",
+                    "api_unreachable" => "Сервер входа недоступен напрямую и через Хельсинки.",
                     _ when failure is HttpRequestException => "Запрос к API L0reVPN не прошёл. Проверь связь с сервером API.",
                     _ => "Не удалось подключиться к выбранному узлу.",
                 },

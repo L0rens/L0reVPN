@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using LoreVpn.App;
 using Xunit;
 
@@ -7,32 +6,40 @@ namespace LoreVpn.Tests;
 
 public sealed class ApiTransportTests
 {
-    [Theory]
-    [InlineData("127.0.0.1", "127.0.0.2")]
-    [InlineData("127.0.0.2", "127.0.0.1")]
-    public async Task ConnectsDirectlyOrFallsBackToRelay(string direct, string relay)
+    private static readonly Uri Api = new("https://vpn.test/api/");
+
+    [Fact]
+    public async Task SendsCredentialsOnlyThroughReachableRoute()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var endpoint = new DnsEndPoint(direct, ((IPEndPoint)listener.LocalEndpoint).Port);
+        var unavailable = new Route(HttpStatusCode.BadGateway);
+        var available = new Route(HttpStatusCode.OK);
+        using var client = new HttpClient(new ApiRoutes(Api, unavailable, available));
+        using var response = await client.PostAsync(new Uri(Api, "auth/login"), new StringContent("test"));
 
-        using var connection = await ApiTransport.ConnectAsync(endpoint, IPAddress.Parse(relay), timeout.Token);
-        using var accepted = await listener.AcceptTcpClientAsync(timeout.Token);
-
-        Assert.True(accepted.Connected);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(0, unavailable.PostCount);
+        Assert.Equal(1, available.PostCount);
     }
 
     [Fact]
-    public async Task DoesNotReachRelayAfterCancellation()
+    public async Task ReportsFailureWithoutSendingCredentialsWhenAllRoutesFail()
     {
-        using var canceled = new CancellationTokenSource();
-        canceled.Cancel();
+        var unavailable = new Route(HttpStatusCode.BadGateway);
+        using var client = new HttpClient(new ApiRoutes(Api, unavailable));
+        using var payload = new StringContent("test");
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.PostAsync(new Uri(Api, "auth/login"), payload));
+        Assert.Equal(0, unavailable.PostCount);
+    }
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+    private sealed class Route(HttpStatusCode status) : HttpMessageHandler
+    {
+        internal int PostCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            using var connection = await ApiTransport.ConnectAsync(
-                new DnsEndPoint("127.0.0.2", 443), IPAddress.Loopback, canceled.Token);
-        });
+            if (request.Method == HttpMethod.Post) PostCount++;
+            else Assert.Equal("/healthz", request.RequestUri?.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent("{\"status\":\"ok\"}") });
+        }
     }
 }
