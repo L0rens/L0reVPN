@@ -29,6 +29,26 @@ foreach ($path in @($install, $state, (Join-Path $install 'App'), (Join-Path $in
     if ($directory.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw "Invalid install path: $path" }
 }
 
+$installedExe = Join-Path $install 'App\LoreVpn.exe'
+$running = @(Get-Process -Name LoreVpn -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $installedExe })
+if ($running.Count -gt 0) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $choice = [System.Windows.Forms.MessageBox]::Show(
+        'Close L0reVPN and install the update? Any active VPN connection will be disconnected.',
+        'L0reVPN Update',
+        [System.Windows.Forms.MessageBoxButtons]::OKCancel,
+        [System.Windows.Forms.MessageBoxIcon]::Question)
+    if ($choice -ne [System.Windows.Forms.DialogResult]::OK) { exit 21 }
+}
+foreach ($process in $running) {
+    if (-not $process.HasExited) {
+        try { Stop-Process -InputObject $process -Force }
+        catch { if (-not $process.HasExited) { throw } }
+    }
+    if (-not $process.WaitForExit(10000)) { throw 'Timed out waiting for L0reVPN to close.' }
+}
+
 if (Get-Service L0reVPNBroker -ErrorAction SilentlyContinue) { Stop-Service L0reVPNBroker }
 $acl = [System.Security.AccessControl.DirectorySecurity]::new()
 $acl.SetOwner($administrators)

@@ -1,6 +1,9 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -180,14 +183,48 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
                 statusAvailable = true;
             }
             catch (Exception problem) when (!ct.IsCancellationRequested &&
-                problem is IOException or System.TimeoutException or OperationCanceledException)
+                problem is IOException or System.TimeoutException or OperationCanceledException or UnauthorizedAccessException)
             {
                 // The tunnel service can report Running before it opens its status pipe.
             }
+            if (amneziaInstalled && await ReachesTunnelDnsAsync(lease, ct)) return;
         } while (stopwatch.Elapsed < TimeSpan.FromSeconds(14));
         var unavailable = amneziaInstalled && !statusAvailable;
+        if (unavailable)
+        {
+            using var service = new ServiceController(AmneziaService);
+            try { logger.LogWarning("AmneziaWG status and tunnel DNS probes failed. Service state: {State}", service.Status); }
+            catch (InvalidOperationException) { logger.LogWarning("Could not query the AmneziaWG service state"); }
+        }
         await RemoveTunnelAsync(ct);
         throw new IOException(unavailable ? "amneziawg_status_failed" : "wireguard_handshake_timeout");
+    }
+
+    private static async Task<bool> ReachesTunnelDnsAsync(ClientLease lease, CancellationToken ct)
+    {
+        var source = IPAddress.Parse(lease.Addresses[0].Split('/')[0]);
+        try
+        {
+            var adapter = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(candidate =>
+                candidate.Name.Equals(WireContract.InterfaceName, StringComparison.OrdinalIgnoreCase));
+            if (adapter is null || adapter.OperationalStatus != OperationalStatus.Up) return false;
+            var properties = adapter.GetIPProperties();
+            if (properties.GetIPv4Properties() is not { } ipv4 ||
+                !properties.UnicastAddresses.Any(entry => entry.Address.Equals(source))) return false;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(1));
+            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            const SocketOptionName ipUnicastInterface = (SocketOptionName)31; // Windows IP_UNICAST_IF
+            socket.SetSocketOption(SocketOptionLevel.IP, ipUnicastInterface, IPAddress.HostToNetworkOrder(ipv4.Index));
+            socket.Bind(new IPEndPoint(source, 0));
+            await socket.ConnectAsync(IPAddress.Parse(lease.Dns[0]), 53, timeout.Token);
+            return true;
+        }
+        catch (Exception problem) when (!ct.IsCancellationRequested &&
+            problem is NetworkInformationException or SocketException or OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     private async Task<bool> HasHandshakeAsync(string key, CancellationToken ct)

@@ -138,6 +138,50 @@ internal sealed class MainWindow : Window
         else WindowState = WindowState.Minimized;
     }
 
+    public async Task CheckWindowsUpdateAsync()
+    {
+        var updater = new WindowsUpdater();
+        WindowsUpdater.Release? release;
+        try { release = await updater.CheckAsync(lifetime.Token); }
+        catch (Exception problem) when (problem is HttpRequestException or IOException or
+            OperationCanceledException or FormatException or System.Text.Json.JsonException or
+            System.Security.Cryptography.CryptographicException)
+        { return; }
+        if (release is null || lifetime.IsCancellationRequested) return;
+
+        RestoreFromTray();
+        var dialog = Dialog("Обновление L0reVPN");
+        dialog.Height = 238;
+        var body = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
+        var status = Label($"Доступна версия {release.Version}. Для установки Windows запросит права администратора.", 15, TextColor);
+        using var download = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        dialog.Closed += (_, _) => download.Cancel();
+        var install = new Button { Content = "Скачать обновление", HorizontalAlignment = HorizontalAlignment.Stretch };
+        install.Click += async (_, _) =>
+        {
+            install.IsEnabled = false;
+            status.Text = "Скачиваю обновление…";
+            try
+            {
+                await updater.DownloadAndLaunchAsync(release,
+                    new Progress<int>(percent => status.Text = $"Загружено {percent} %"), download.Token);
+                dialog.Close();
+            }
+            catch (Exception problem) when (problem is HttpRequestException or IOException or OperationCanceledException or
+                UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            {
+                status.Text = "Установка обновления прервалась. Можно попробовать ещё раз.";
+                install.IsEnabled = true;
+            }
+        };
+        var later = new Button { Content = "Позже", HorizontalAlignment = HorizontalAlignment.Stretch };
+        later.Click += (_, _) => dialog.Close();
+        body.Children.Add(status);
+        body.Children.Add(install);
+        body.Children.Add(later);
+        await dialog.ShowDialog(this);
+    }
+
     public void RestoreFromTray()
     {
         Show();
