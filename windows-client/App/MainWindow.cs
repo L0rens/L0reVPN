@@ -71,7 +71,7 @@ internal sealed class MainWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         settingsButton = HeaderButton(GearPath, "Настройки", () =>
         {
-            screen = screen == "home" ? "settings" : "home";
+            screen = screen == "settings" ? "home" : "settings";
             Draw();
             return Task.CompletedTask;
         });
@@ -248,7 +248,12 @@ internal sealed class MainWindow : Window
         var settingsLabel = screen == "settings" ? "К подключению" : "Настройки";
         AutomationProperties.SetName(settingsButton, settingsLabel);
         ToolTip.SetTip(settingsButton, settingsLabel);
-        body.Content = view.Account is null ? DrawAuth() : screen == "settings" ? DrawSettings() : DrawHome(offset);
+        body.Content = view.Account is null ? DrawAuth() : screen switch
+        {
+            "settings" => DrawSettings(),
+            "author" => DrawAuthor(),
+            _ => DrawHome(offset),
+        };
         TrayMenuChanged?.Invoke();
     }
 
@@ -696,12 +701,40 @@ internal sealed class MainWindow : Window
         actions.Children.Add(Button("Помощь и данные", () => MessageDialog("О сервисе",
             "Для помощи обратитесь к администратору сервиса. Соблюдайте применимое законодательство. " +
             "Мы храним данные аккаунта, устройства и события подключения для работы VPN. Содержимое трафика не сохраняется.")));
+        actions.Children.Add(Button("От автора", () =>
+        {
+            screen = "author";
+            Draw();
+            return Task.CompletedTask;
+        }));
         actions.Children.Add(Button("Выйти из аккаунта", () => DoAsync(async () =>
         {
             SavePreferred(null);
             await controller.LogoutAsync(lifetime.Token);
         })));
         return Pair(Card(preferences, 15), Card(actions, 15));
+    }
+
+    internal Control DrawAuthor()
+    {
+        var note = new StackPanel { Spacing = 12 };
+        var header = new DockPanel();
+        var back = Button("← Настройки", () =>
+        {
+            screen = "settings";
+            Draw();
+            return Task.CompletedTask;
+        });
+        DockPanel.SetDock(back, Dock.Right);
+        header.Children.Add(back);
+        header.Children.Add(Label("От автора", 20, TextColor, true));
+        note.Children.Add(header);
+        using var stream = typeof(MainWindow).Assembly.GetManifestResourceStream("L0reVPN.Author.txt")!;
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+            if (!string.IsNullOrWhiteSpace(line)) note.Children.Add(Label(line, 15, TextColor));
+        note.Children.Add(Label("— Emptyroom", 14, Lavender, true));
+        return Card(new ScrollViewer { Content = note }, 16);
     }
 
     private async Task DeviceDialog(ClientDevice[] devices)

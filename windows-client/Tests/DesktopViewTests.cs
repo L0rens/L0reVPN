@@ -48,6 +48,19 @@ public sealed class DesktopViewTests
         Assert.Contains(buttons, button => AutomationProperties.GetName(button) == "Скрыть в трей");
     }
 
+    [AvaloniaFact]
+    public void AuthorPageLoadsBundledNoteAndOffersReturnToSettings()
+    {
+        using var http = new HttpClient();
+        var window = new MainWindow(new VpnController(new MemorySecrets(), new NoBroker(), http));
+        var page = window.DrawAuthor();
+        var controls = page.GetLogicalDescendants().ToList();
+        Assert.Contains(controls.OfType<TextBlock>(), block => block.Text == "От автора");
+        Assert.Contains(controls.OfType<TextBlock>(), block => block.Text == "— Emptyroom");
+        Assert.Contains(controls.OfType<TextBlock>(), block => block.Text?.Contains("Я сделал L0reVPN") == true);
+        Assert.Contains(controls.OfType<Button>(), button => Equals("← Настройки", button.Content));
+    }
+
     [Fact]
     public void SubscriptionProgressUsesTheRemainingFractionAndWarnsNearExpiry()
     {

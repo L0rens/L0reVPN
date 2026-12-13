@@ -7,7 +7,9 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -124,6 +126,7 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
             controller.refresh()
         }
     }
+    BackHandler(enabled = screen == "author") { screen = "settings" }
     if (legal != null) AlertDialog(
         onDismissRequest = { legal = null },
         title = { Text(legal.orEmpty()) },
@@ -170,10 +173,25 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
                 }
                 item { OutlinedButton(onClick = { controller.devices(); screen = "devices" }) { Text("Устройства") } }
                 item { OutlinedButton(onClick = notifications) { Text("Уведомления") } }
+                item { TextButton(onClick = { screen = "author" }) { Text("От автора") } }
                 items(listOf("О приложении", "Условия использования", "Конфиденциальность", "Поддержка")) { item ->
                     TextButton(onClick = { legal = item }) { Text(item) }
                 }
                 item { OutlinedButton(onClick = { controller.logout() }) { Text("Выйти") } }
+            }
+            screen == "author" -> {
+                val resources = LocalContext.current.resources
+                val paragraphs = androidx.compose.runtime.remember(resources) {
+                    resources.openRawResource(R.raw.author_note).bufferedReader().use { reader ->
+                        reader.readLines().filter { it.isNotBlank() }
+                    }
+                }
+                LazyColumn(content, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    item { TextButton(onClick = { screen = "settings" }) { Text("← Настройки") } }
+                    item { Text("От автора", style = MaterialTheme.typography.headlineMedium) }
+                    items(paragraphs) { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                    item { Text("— Emptyroom", color = MaterialTheme.colorScheme.primary) }
+                }
             }
             screen == "devices" -> LazyColumn(content, verticalArrangement = Arrangement.spacedBy(11.dp)) {
                 item {
