@@ -27,6 +27,27 @@ class SetupFailure(Exception):
     pass
 
 
+INSTALL_FAILURES = {
+    b"platform": "На VPS нужен Ubuntu с настроенным маршрутом IPv4.",
+    b"existing_config": "На VPS осталась неполная установка L0reVPN.",
+    b"pool": "Подсеть узла в каталоге не совпадает с уже настроенной подсетью на VPS.",
+    b"protocol": "Выбранный протокол не совпадает с протоколом уже настроенного узла.",
+    b"packages": "На VPS не удалось обновить или установить пакеты через apt.",
+    b"bundle": "На VPS не удалось распаковать пакет L0reVPN.",
+    b"runtime": "На VPS не удалось установить инструменты VPN.",
+    b"initial_setup": "На VPS прервалась первичная настройка интерфейса VPN и его служб.",
+    b"firewall": "На VPS не удалось открыть UDP-порт VPN в локальном файрволе.",
+    b"relay": "На VPS не удалось настроить SSH-доступ к агенту.",
+    b"tunnel": "VPN-интерфейс не запустился или слушает другой порт.",
+    b"wg-quick@l0revpn": "Служба VPN-интерфейса не запустилась.",
+    b"agent": "Служба агента L0reVPN не запустилась.",
+    b"vipvpn-agent": "Служба агента L0reVPN не запустилась.",
+    b"dns": "Служба DNS туннеля не запустилась.",
+    b"vipvpn-dns": "Служба DNS туннеля не запустилась.",
+    b"result": "На VPS не удалось получить параметры настроенного узла.",
+}
+
+
 @dataclass
 class Enrollment:
     expires: float
@@ -163,7 +184,9 @@ def remote_install(transport, archive, username, pool, relay_key, protocol):
             if not channel.recv_ready() and not channel.recv_stderr_ready():
                 time.sleep(0.1)
         if channel.recv_exit_status() != 0:
-            raise SetupFailure('Команда установки завершилась на VPS с ошибкой. Проверь Ubuntu, sudo и доступность apt.')
+            failures = re.findall(rb'^LOREVPN_INSTALL_FAILED ([a-z0-9_@-]+)\r?$', output, re.MULTILINE)
+            stage = failures[-1] if failures else None
+            raise SetupFailure(INSTALL_FAILURES.get(stage, 'Команда установки на VPS не запустилась. Проверь права root или беспарольный sudo.'))
     result = re.search(rb'^LOREVPN_RESULT ([A-Za-z0-9+/]{43}=) ([a-f0-9]{64})$', output, re.MULTILINE)
     if not result:
         raise SetupFailure('Установка не вернула ключ VPN и параметры агента.')

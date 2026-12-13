@@ -4,7 +4,7 @@ import socket
 import tempfile
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import paramiko
 
-from app.node_setup import Enrollment, EnrollmentFlow, Provisioner, SetupFailure, open_ssh, parse_answer
+from app.node_setup import Enrollment, EnrollmentFlow, Provisioner, SetupFailure, open_ssh, parse_answer, remote_install
 from app.telegram_bot import BotCommands
 
 
@@ -82,6 +82,22 @@ class EnrollmentTest(unittest.TestCase):
         connect.assert_called_once_with(('31.56.177.110', 22), timeout=3)
         transport.close.assert_called_once_with()
         transport.auth_password.assert_not_called()
+
+    def test_remote_failure_reports_the_stage_without_exposing_ssh_output(self):
+        transport = MagicMock()
+        channel = transport.open_session.return_value.__enter__.return_value
+        channel.exit_status_ready.return_value = True
+        channel.recv_ready.side_effect = lambda: not channel.recv.called
+        channel.recv_stderr_ready.side_effect = lambda: not channel.recv_stderr.called
+        channel.recv.return_value = b"LOREVPN_INSTALL_FAILED pool\n"
+        channel.recv_stderr.return_value = b"private output"
+        channel.recv_exit_status.return_value = 1
+
+        with self.assertRaises(SetupFailure) as error:
+            remote_install(transport, b"", "root", 6, "public key", "amneziawg")
+
+        self.assertIn("Подсеть узла", str(error.exception))
+        self.assertNotIn("private output", str(error.exception))
 
     def test_api_reaches_agent_through_unix_socket_and_ssh(self):
         with tempfile.TemporaryDirectory() as directory:
