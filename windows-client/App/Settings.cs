@@ -13,8 +13,14 @@ internal static class Settings
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "L0reVPN");
 
     internal static string ConfiguredOrigin =>
+        BuildSetting("L0reVpn.ApiUrl");
+
+    internal static string ConfiguredRelayIp =>
+        BuildSetting("L0reVpn.ApiRelayIp");
+
+    private static string BuildSetting(string key) =>
         Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>()
-            .FirstOrDefault(metadata => metadata.Key == "L0reVpn.ApiUrl")?.Value ?? "";
+            .FirstOrDefault(metadata => metadata.Key == key)?.Value ?? "";
 
     internal static string Origin => !string.IsNullOrWhiteSpace(ConfiguredOrigin) ? ConfiguredOrigin :
         File.Exists(Path.Combine(Data, "origin")) ? File.ReadAllText(Path.Combine(Data, "origin")) : "";

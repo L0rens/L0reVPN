@@ -1,4 +1,3 @@
-using System.Net;
 using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
@@ -43,11 +42,8 @@ internal sealed class LoreApp : Application
                     .Select(Assembly.GetExecutingAssembly().GetManifestResourceStream).FirstOrDefault()
                 ?? throw new IOException("Application icon missing");
             var icon = new WindowIcon(png);
-            var controller = new VpnController(secrets, broker, new HttpClient(new HttpClientHandler
-            {
-                AllowAutoRedirect = false,
-                AutomaticDecompression = DecompressionMethods.All,
-            }) { Timeout = TimeSpan.FromSeconds(9) });
+            var controller = new VpnController(secrets, broker, ApiTransport.CreateClient(
+                Settings.ConfiguredOrigin, Settings.ConfiguredRelayIp));
             var window = new MainWindow(controller) { Icon = icon };
             desktop.MainWindow = window;
             ConfigureTray(desktop, window, icon, controller);
