@@ -30,6 +30,16 @@ public sealed class ClientTests
     }
 
     [Fact]
+    public void WindowsCanUseTheAddressEncodedInAnSslipHostname()
+    {
+        var key = WireContract.GenerateKey();
+        var lease = Lease("13-140-195-236.sslip.io:51820");
+        Assert.Contains("Endpoint = 13-140-195-236.sslip.io:51820", WireContract.Config(lease, key));
+        Assert.Contains("Endpoint = 13.140.195.236:51820", WireContract.Config(lease, key, useLiteralSslipAddress: true));
+        Assert.Contains("Endpoint = lt.vpn.test:51820", WireContract.Config(Lease(), key, useLiteralSslipAddress: true));
+    }
+
+    [Fact]
     public async Task BrokerFrameRoundTripsAndChecksLength()
     {
         var request = new BrokerRequest("down");

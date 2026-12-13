@@ -102,7 +102,7 @@ public static class WireContract
             throw new FormatException("invalid_lease");
     }
 
-    public static string Config(ClientLease lease, string privateKey)
+    public static string Config(ClientLease lease, string privateKey, bool useLiteralSslipAddress = false)
     {
         ValidateExpiry(lease.LeaseExpiresAt);
         if (!ValidKey(privateKey) || !ValidKey(lease.ServerPublicKey) || !ValidEndpoint(lease.Endpoint) ||
@@ -112,6 +112,7 @@ public static class WireContract
             lease.AllowedIps is not ["0.0.0.0/0", "::/0"] || lease.KeepaliveSeconds != 25)
             throw new FormatException("invalid_tunnel_parameters");
 
+        var endpoint = useLiteralSslipAddress ? LiteralSslipEndpoint(lease.Endpoint) : lease.Endpoint;
         return $"""
             [Interface]
             PrivateKey = {privateKey}
@@ -121,11 +122,22 @@ public static class WireContract
 
             [Peer]
             PublicKey = {lease.ServerPublicKey}
-            Endpoint = {lease.Endpoint}
+            Endpoint = {endpoint}
             AllowedIPs = 0.0.0.0/0, ::/0
             PersistentKeepalive = 25
 
             """;
+    }
+
+    private static string LiteralSslipEndpoint(string endpoint)
+    {
+        const string suffix = ".sslip.io";
+        var colon = endpoint.LastIndexOf(':');
+        var host = endpoint[..colon];
+        if (!host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return endpoint;
+        var address = host[..^suffix.Length].Replace('-', '.');
+        return IPAddress.TryParse(address, out var ipv4) && ipv4.AddressFamily == AddressFamily.InterNetwork
+            && ipv4.ToString() == address ? $"{address}{endpoint[colon..]}" : endpoint;
     }
 
     private static bool ValidAddress(string? value, string suffix, AddressFamily family) =>

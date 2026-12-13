@@ -79,7 +79,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
         try
         {
             var request = await WireContract.ReadAsync<BrokerRequest>(pipe, requestTimeout.Token);
-            requestTimeout.CancelAfter(TimeSpan.FromSeconds(19));
+            requestTimeout.CancelAfter(TimeSpan.FromSeconds(48));
             await tunnelLock.WaitAsync(requestTimeout.Token);
             BrokerResult response;
             try
@@ -103,8 +103,16 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             }
             catch (Exception problem) when (problem is FormatException or IOException or Win32Exception or OperationCanceledException)
             {
-                logger.LogWarning("A local WireGuard operation failed");
-                response = new BrokerResult(false, "broker_failure");
+                var code = problem.Message switch
+                {
+                    "amneziawg_runtime_missing" => "broker_awg_missing",
+                    "amneziawg_start_failed" => "broker_awg_start",
+                    "wireguard_handshake_timeout" => "broker_windows_no_handshake",
+                    "invalid_lease" => "broker_invalid_lease",
+                    _ => "broker_failure",
+                };
+                logger.LogWarning("Local VPN operation failed with code {Code}", code);
+                response = new BrokerResult(false, code);
             }
             finally { tunnelLock.Release(); }
             await WireContract.WriteAsync(pipe, response, requestTimeout.Token);
@@ -134,7 +142,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
 
     private async Task CreateTunnelAsync(ClientLease lease, string key, CancellationToken ct)
     {
-        var config = WireContract.Config(lease, key);
+        var config = WireContract.Config(lease, key, useLiteralSslipAddress: true);
         await RemoveTunnelAsync(ct);
         expiresAt = lease.LeaseExpiresAt;
         if (lease.Amnezia is not null)
@@ -143,8 +151,15 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             await File.WriteAllBytesAsync(AmneziaConfigPath, Protect(config), ct);
             amneziaInstalled = installed = true;
             var service = Path.Combine(RuntimeDirectory, "lorevpn-awg-service.exe");
-            await ServiceCommandAsync(["create", AmneziaService, "binPath=", "\"" + service + "\"", "start=", "demand"], ct);
-            await ServiceCommandAsync(["start", AmneziaService], ct);
+            try
+            {
+                await ServiceCommandAsync(["create", AmneziaService, "binPath=", "\"" + service + "\"", "start=", "demand"], ct);
+                await ServiceCommandAsync(["start", AmneziaService], ct, TimeSpan.FromSeconds(20));
+            }
+            catch (Exception problem) when (problem is IOException or Win32Exception)
+            {
+                throw new IOException("amneziawg_start_failed", problem);
+            }
         }
         else
         {
@@ -157,7 +172,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
         {
             await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
             if (await HasHandshakeAsync(lease.ServerPublicKey, ct)) return;
-        } while (stopwatch.Elapsed < TimeSpan.FromSeconds(7));
+        } while (stopwatch.Elapsed < TimeSpan.FromSeconds(14));
         await RemoveTunnelAsync(ct);
         throw new IOException("wireguard_handshake_timeout");
     }
@@ -227,10 +242,11 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
     private Task<string> RunAsync(string binary, string[] args, CancellationToken ct) =>
         RunExecutableAsync(Path.Combine(executableDirectory, binary), args, ct);
 
-    private static Task<string> ServiceCommandAsync(string[] args, CancellationToken ct) =>
-        RunExecutableAsync(Path.Combine(Environment.SystemDirectory, "sc.exe"), args, ct);
+    private static Task<string> ServiceCommandAsync(string[] args, CancellationToken ct, TimeSpan? commandTimeout = null) =>
+        RunExecutableAsync(Path.Combine(Environment.SystemDirectory, "sc.exe"), args, ct, commandTimeout);
 
-    private static async Task<string> RunExecutableAsync(string executable, string[] args, CancellationToken ct)
+    private static async Task<string> RunExecutableAsync(string executable, string[] args, CancellationToken ct,
+        TimeSpan? commandTimeout = null)
     {
         var start = new ProcessStartInfo(executable)
         {
@@ -239,7 +255,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
         foreach (var arg in args) start.ArgumentList.Add(arg);
         using var process = Process.Start(start) ?? throw new IOException("wireguard_launch_failed");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(7));
+        timeout.CancelAfter(commandTimeout ?? TimeSpan.FromSeconds(7));
         try
         {
             var output = process.StandardOutput.ReadToEndAsync(timeout.Token);

@@ -236,7 +236,9 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
             {
                 try { await DropAsync(ct); }
                 catch (Exception cleanup) when (cleanup is IOException or TimeoutException) { }
-                if (failure is ApiFailure { Code: >= 400 and < 500 } || attempt >= 2) throw;
+                if (failure is ApiFailure { Code: >= 400 and < 500 } || attempt >= 2 ||
+                    failure.Message is "broker_awg_missing" or "broker_awg_start" or "broker_invalid_lease" or "broker_windows_no_handshake")
+                    throw;
                 await Task.Delay(TimeSpan.FromSeconds(attempt + 1), ct);
             }
         }
@@ -311,6 +313,10 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                     "broker_dns_unavailable" => "Служба DNS недоступна. Для AmneziaWG на Linux запусти systemd-resolved.",
                     "broker_tunnel_setup" => "Linux не смог поднять VPN-интерфейс. Подробности в журнале lorevpn-broker.",
                     "broker_no_handshake" => "Узел не ответил на VPN-рукопожатие. Проверь доступность UDP-порта узла.",
+                    "broker_windows_no_handshake" => "Туннель запущен, но VPN-сервер не ответил на рукопожатие.",
+                    "broker_awg_missing" => "Служба AmneziaWG отсутствует. Установи полную сборку L0reVPN.",
+                    "broker_awg_start" => "Windows не смогла запустить туннель AmneziaWG.",
+                    "broker_invalid_lease" => "Время VPN-сеанса истекло. Проверь дату и время Windows.",
                     "broker_failure" => "Системная служба VPN не выполнила команду.",
                     "api_unreachable" => "Сервер входа недоступен напрямую и через Хельсинки.",
                     _ when failure is HttpRequestException => "Запрос к API L0reVPN не прошёл. Проверь связь с сервером API.",

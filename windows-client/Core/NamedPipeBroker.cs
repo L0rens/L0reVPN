@@ -16,7 +16,7 @@ public sealed class NamedPipeBroker : ILocalBroker
         await pipe.ConnectAsync(2500, linked.Token);
         if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var owner) || owner != ExpectedServiceProcess())
             throw new IOException("invalid_broker_identity");
-        linked.CancelAfter(TimeSpan.FromSeconds(21));
+        linked.CancelAfter(TimeSpan.FromSeconds(50));
         try
         {
             await WireContract.WriteAsync(pipe, request, linked.Token);
