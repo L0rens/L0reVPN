@@ -194,7 +194,11 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             }
             try
             {
-                if (await HasHandshakeAsync(lease.ServerPublicKey, ct)) return;
+                if (await HasHandshakeAsync(lease.ServerPublicKey, ct))
+                {
+                    await SetTunnelDnsAsync(ct);
+                    return;
+                }
                 statusAvailable = true;
             }
             catch (Exception problem) when (!ct.IsCancellationRequested &&
@@ -202,7 +206,11 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             {
                 // The tunnel service can report Running before it opens its status pipe.
             }
-            if (amneziaInstalled && await ReachesTunnelDnsAsync(lease, ct)) return;
+            if (amneziaInstalled && await ReachesTunnelDnsAsync(lease, ct))
+            {
+                await SetTunnelDnsAsync(ct);
+                return;
+            }
         } while (stopwatch.Elapsed < TimeSpan.FromSeconds(14));
         var unavailable = amneziaInstalled && !statusAvailable;
         if (unavailable)
@@ -315,6 +323,30 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
     {
         var output = await RunAsync("wg.exe", ["show", "interfaces"], ct);
         return output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Contains(WireContract.InterfaceName);
+    }
+
+    /// <summary>
+    /// The embedded amneziawg-windows service never calls SetDNS on the adapter, so Windows kept
+    /// asking the LAN router (routed into the tunnel and dropped by the node) and nothing resolved.
+    /// Put the tunnel's resolvers on the adapter ourselves; the service's firewall allows exactly these.
+    /// </summary>
+    private async Task SetTunnelDnsAsync(CancellationToken ct)
+    {
+        if (!amneziaInstalled) return;
+        var netsh = Path.Combine(Environment.SystemDirectory, "netsh.exe");
+        string[][] commands =
+        [
+            ["interface", "ipv4", "set", "dnsservers", "name=" + WireContract.InterfaceName, "source=static",
+                "address=1.1.1.1", "register=none", "validate=no"],
+            ["interface", "ipv4", "add", "dnsservers", "name=" + WireContract.InterfaceName,
+                "address=1.0.0.1", "index=2", "validate=no"],
+            ["interface", "ipv4", "set", "interface", WireContract.InterfaceName, "metric=1"],
+        ];
+        foreach (var command in commands)
+        {
+            try { await RunExecutableAsync(netsh, command, ct); }
+            catch (IOException) { logger.LogWarning("netsh {Command} failed while setting tunnel DNS", string.Join(' ', command)); }
+        }
     }
 
     private Task<string> RunAsync(string binary, string[] args, CancellationToken ct) =>
