@@ -36,6 +36,8 @@ internal sealed class LoreApp : Application
             if (!windows && !OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
             ISecretStore secrets = OperatingSystem.IsWindows() ? new WindowsSecrets() : new LinuxSecrets();
             ILocalBroker broker = windows ? new NamedPipeBroker() : new UnixBroker();
+            if (File.Exists(Path.Combine(AppContext.BaseDirectory, "lore-amnezia.enabled")))
+                broker = new AmneziaBroker();
             using var png = Assembly.GetExecutingAssembly().GetManifestResourceStream("LoreVpn.App.icon.png")
                 ?? Assembly.GetExecutingAssembly().GetManifestResourceNames()
                     .Where(name => name.EndsWith(".icon.png", StringComparison.Ordinal))

@@ -131,7 +131,7 @@ public static class WireContract
             """;
     }
 
-    private static string LiteralSslipEndpoint(string endpoint)
+    internal static string LiteralSslipEndpoint(string endpoint)
     {
         const string suffix = ".sslip.io";
         var colon = endpoint.LastIndexOf(':');

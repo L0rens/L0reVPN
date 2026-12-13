@@ -37,8 +37,8 @@ public sealed class UnixBroker : ILocalBroker
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct PeerCredentials { public int Process; public uint User; public uint Group; }
+    internal struct PeerCredentials { public int Process; public uint User; public uint Group; }
 
     [DllImport("libc", EntryPoint = "getsockopt", SetLastError = true)]
-    private static extern int GetSockOpt(SafeSocketHandle socket, int level, int name, out PeerCredentials credentials, ref uint length);
+    internal static extern int GetSockOpt(SafeSocketHandle socket, int level, int name, out PeerCredentials credentials, ref uint length);
 }

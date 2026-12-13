@@ -1,0 +1,325 @@
+diff --git a/client/daemon/daemonlocalserver.cpp b/client/daemon/daemonlocalserver.cpp
+index 9b8e950..530ef8e 100644
+--- a/client/daemon/daemonlocalserver.cpp
++++ b/client/daemon/daemonlocalserver.cpp
+@@ -12,15 +12,6 @@
+ #include "leakdetector.h"
+ #include "logger.h"
+ 
+-#if defined(MZ_MACOS) || defined(MZ_LINUX)
+-#  include <sys/stat.h>
+-#  include <sys/types.h>
+-#  include <unistd.h>
+-
+-constexpr const char* TMP_PATH = "/tmp/amneziavpn.socket";
+-constexpr const char* VAR_PATH = "/var/run/amneziavpn/daemon.socket";
+-#endif
+-
+ namespace {
+ Logger logger("DaemonLocalServer");
+ }  // namespace
+@@ -32,7 +23,9 @@ DaemonLocalServer::DaemonLocalServer(QObject* parent) : QObject(parent) {
+ DaemonLocalServer::~DaemonLocalServer() { MZ_COUNT_DTOR(DaemonLocalServer); }
+ 
+ bool DaemonLocalServer::initialize() {
++#ifdef MZ_WINDOWS
+   m_server.setSocketOptions(QLocalServer::WorldAccessOption);
++#endif
+ 
+   QString path = daemonPath();
+   logger.debug() << "Server path:" << path;
+@@ -46,6 +39,12 @@ bool DaemonLocalServer::initialize() {
+     return false;
+   }
+ 
++#ifdef MZ_LINUX
++  if (!QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::WriteGroup)) {
++    m_server.close();
++    return false;
++  }
++#endif
+   connect(&m_server, &QLocalServer::newConnection, [&] {
+     logger.debug() << "New connection received";
+ 
+@@ -55,6 +54,16 @@ bool DaemonLocalServer::initialize() {
+ 
+     QLocalSocket* socket = m_server.nextPendingConnection();
+     Q_ASSERT(socket);
++    if (m_busy) {
++      socket->disconnectFromServer();
++      socket->deleteLater();
++      return;
++    }
++    m_busy = true;
++    connect(socket, &QLocalSocket::disconnected, this, [this, socket]() {
++      m_busy = false;
++      socket->deleteLater();
++    });
+ 
+     DaemonLocalServerConnection* connection =
+         new DaemonLocalServerConnection(&m_server, socket);
+@@ -66,32 +75,9 @@ bool DaemonLocalServer::initialize() {
+ }
+ 
+ QString DaemonLocalServer::daemonPath() const {
+-#if defined(MZ_WINDOWS)
+-  return "\\\\.\\pipe\\amneziavpn";
+-#endif
+-#if defined(MZ_MACOS) || defined(MZ_LINUX)
+-  QDir dir("/var/run");
+-  if (!dir.exists()) {
+-    logger.warning() << "/var/run doesn't exist. Fallback /tmp.";
+-    return TMP_PATH;
+-  }
+-
+-  if (dir.exists("amneziavpn")) {
+-    logger.debug() << "/var/run/amneziavpn seems to be usable";
+-    return VAR_PATH;
+-  }
+-
+-  if (!dir.mkdir("amneziavpn")) {
+-    logger.warning() << "Failed to create /var/run/amneziavpn";
+-    return TMP_PATH;
+-  }
+-
+-  if (chmod("/var/run/amneziavpn", S_IRWXU | S_IRWXG | S_IRWXO) < 0) {
+-    logger.warning()
+-        << "Failed to set the right permissions to /var/run/amneziavpn";
+-    return TMP_PATH;
+-  }
+-
+-  return VAR_PATH;
++#ifdef MZ_WINDOWS
++  return "\\\\.\\pipe\\L0reVPN.Amnezia";
++#else
++  return "/run/lorevpn-amnezia/daemon.socket";
+ #endif
+ }
+diff --git a/client/daemon/daemonlocalserver.h b/client/daemon/daemonlocalserver.h
+index f196022..caeb43c 100644
+--- a/client/daemon/daemonlocalserver.h
++++ b/client/daemon/daemonlocalserver.h
+@@ -21,6 +21,7 @@ class DaemonLocalServer final : public QObject {
+ 
+  private:
+   QLocalServer m_server;
++  bool m_busy = false;
+ };
+ 
+ #endif  // DAEMONLOCALSERVER_H
+diff --git a/client/daemon/daemonlocalserverconnection.cpp b/client/daemon/daemonlocalserverconnection.cpp
+index bc57c71..21b9896 100644
+--- a/client/daemon/daemonlocalserverconnection.cpp
++++ b/client/daemon/daemonlocalserverconnection.cpp
+@@ -31,6 +31,16 @@ DaemonLocalServerConnection::DaemonLocalServerConnection(QObject* parent,
+           &DaemonLocalServerConnection::readData);
+ 
+   Daemon* daemon = Daemon::instance();
++  m_expiry.setSingleShot(true);
++  connect(&m_expiry, &QTimer::timeout, m_socket, &QLocalSocket::abort);
++  connect(m_socket, &QLocalSocket::disconnected, this, [this]() {
++    m_expiry.stop();
++    if (m_active) {
++      Daemon::instance()->deactivate(false);
++      m_active = false;
++    }
++  });
++  m_expiry.start(5000);
+   connect(daemon, &Daemon::connected, this,
+           &DaemonLocalServerConnection::connected);
+   connect(daemon, &Daemon::disconnected, this,
+@@ -103,7 +113,19 @@ void DaemonLocalServerConnection::parseCommand(const QByteArray& data) {
+     return;
+   }
+ 
+-  if (type == "activate") {
++  if (type == "activate" || type == "renew") {
++    const int ttl = obj.value("leaseMs").toInt();
++    if (ttl <= 0 || ttl > 110000 || (type == "renew") != m_active) {
++      m_socket->abort();
++      return;
++    }
++    m_expiry.start(ttl);
++    if (type == "renew") {
++      QJsonObject reply = Daemon::instance()->getStatus();
++      reply.insert("type", "status");
++      write(reply);
++      return;
++    }
+     InterfaceConfig config;
+     if (!Daemon::parseConfig(obj, config)) {
+       logger.error() << "Invalid configuration";
+@@ -111,6 +133,7 @@ void DaemonLocalServerConnection::parseCommand(const QByteArray& data) {
+       return;
+     }
+ 
++    m_active = true;
+     if (!Daemon::instance()->activate(config)) {
+       logger.error() << "Failed to activate the interface";
+       emit disconnected();
+@@ -119,7 +142,10 @@ void DaemonLocalServerConnection::parseCommand(const QByteArray& data) {
+   }
+ 
+   if (type == "deactivate") {
+-    Daemon::instance()->deactivate(true);
++    if (Daemon::instance()->deactivate(true)) {
++      m_active = false;
++      m_expiry.start(5000);
++    }
+     return;
+   }
+ 
+diff --git a/client/daemon/daemonlocalserverconnection.h b/client/daemon/daemonlocalserverconnection.h
+index 34170cb..e8003a5 100644
+--- a/client/daemon/daemonlocalserverconnection.h
++++ b/client/daemon/daemonlocalserverconnection.h
+@@ -6,6 +6,7 @@
+ #define DAEMONLOCALSERVERCONNECTION_H
+ 
+ #include <QObject>
++#include <QTimer>
+ 
+ #include "daemonerrors.h"
+ 
+@@ -33,6 +34,8 @@ class DaemonLocalServerConnection final : public QObject {
+   QLocalSocket* m_socket = nullptr;
+ 
+   QByteArray m_buffer;
++  QTimer m_expiry;
++  bool m_active = false;
+ };
+ 
+ #endif  // DAEMONLOCALSERVERCONNECTION_H
+diff --git a/client/platforms/linux/daemon/wireguardutilslinux.cpp b/client/platforms/linux/daemon/wireguardutilslinux.cpp
+index 0b1aef9..cca0e67 100644
+--- a/client/platforms/linux/daemon/wireguardutilslinux.cpp
++++ b/client/platforms/linux/daemon/wireguardutilslinux.cpp
+@@ -198,6 +198,7 @@ bool WireguardUtilsLinux::addInterface(const InterfaceConfig& config) {
+                     params.blockAddrs.append(net.toString());
+                 }
+             }
++            m_firewallApplied = true;
+             applyFirewallRules(params);
+         }
+     }
+@@ -211,15 +212,12 @@ bool WireguardUtilsLinux::deleteInterface() {
+         m_rtmonitor = nullptr;
+     }
+ 
+-    if (m_tunnel.state() == QProcess::NotRunning) {
+-        return false;
+-    }
+-
+-    // Attempt to terminate gracefully.
+-    m_tunnel.terminate();
+-    if (!m_tunnel.waitForFinished(WG_TUN_PROC_TIMEOUT)) {
+-        m_tunnel.kill();
+-        m_tunnel.waitForFinished(WG_TUN_PROC_TIMEOUT);
++    if (m_tunnel.state() != QProcess::NotRunning) {
++        m_tunnel.terminate();
++        if (!m_tunnel.waitForFinished(WG_TUN_PROC_TIMEOUT)) {
++            m_tunnel.kill();
++            m_tunnel.waitForFinished(WG_TUN_PROC_TIMEOUT);
++        }
+     }
+ 
+     // Garbage collect.
+@@ -227,7 +225,10 @@ bool WireguardUtilsLinux::deleteInterface() {
+     QFile::remove(wgRuntimeDir.filePath(QString(WG_INTERFACE) + ".name"));
+ 
+     // double-check + ensure our firewall is installed and enabled
+-    KillSwitch::instance()->disableKillSwitch();
++    if (m_firewallApplied) {
++        KillSwitch::instance()->disableKillSwitch();
++        m_firewallApplied = false;
++    }
+     return true;
+ }
+ 
+diff --git a/client/platforms/linux/daemon/wireguardutilslinux.h b/client/platforms/linux/daemon/wireguardutilslinux.h
+index c324111..460579c 100644
+--- a/client/platforms/linux/daemon/wireguardutilslinux.h
++++ b/client/platforms/linux/daemon/wireguardutilslinux.h
+@@ -55,6 +55,7 @@ private:
+ 
+     QString m_ifname;
+     QProcess m_tunnel;
++    bool m_firewallApplied = false;
+     LinuxRouteMonitor* m_rtmonitor = nullptr;
+ };
+ 
+diff --git a/service/server/killswitch.cpp b/service/server/killswitch.cpp
+index 1770ed5..3e82d63 100644
+--- a/service/server/killswitch.cpp
++++ b/service/server/killswitch.cpp
+@@ -1,7 +1,7 @@
+ #include "killswitch.h"
+ 
+ 
+-#include <QApplication>
++#include <QCoreApplication>
+ #include <QHostAddress>
+ #include <QRegularExpression>
+ #include <algorithm>
+@@ -57,7 +57,7 @@ KillSwitch* KillSwitch::instance()
+ bool KillSwitch::init()
+ {
+ #if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+-    m_appSettigns = QSharedPointer<SecureQSettings>(new SecureQSettings(ORGANIZATION_NAME, APPLICATION_NAME, nullptr));
++    m_appSettigns = QSharedPointer<QSettings>(new QSettings(ORGANIZATION_NAME, APPLICATION_NAME, nullptr));
+ #endif
+ 
+     if (isStrictKillSwitchEnabled()) {
+diff --git a/service/server/killswitch.h b/service/server/killswitch.h
+index 70ea3ce..549229e 100644
+--- a/service/server/killswitch.h
++++ b/service/server/killswitch.h
+@@ -4,7 +4,7 @@
+ #include <QJsonObject>
+ #include <QSharedPointer>
+ 
+-#include "secureQSettings.h"
++#include <QSettings>
+ 
+ class KillSwitch : public QObject
+ {
+@@ -24,7 +24,7 @@ public:
+ private:
+     KillSwitch(QObject* parent) {};
+     QStringList m_allowedRanges;
+-    QSharedPointer<SecureQSettings> m_appSettigns;
++    QSharedPointer<QSettings> m_appSettigns;
+ 
+ };
+ 
+diff --git a/service/server/localserver.cpp b/service/server/localserver.cpp
+index 2670607..673757c 100644
+--- a/service/server/localserver.cpp
++++ b/service/server/localserver.cpp
+@@ -24,26 +24,6 @@ Logger logger("WgDaemonServer");
+ LocalServer::LocalServer(QObject *parent) : QObject(parent),
+     m_ipcServer(this)
+ {
+-    // Create the server and listen outside of QtRO
+-    m_server = QSharedPointer<QLocalServer>(new QLocalServer(this));
+-    m_server->setSocketOptions(QLocalServer::WorldAccessOption);
+-
+-    if (!m_server->listen(amnezia::getIpcServiceUrl())) {
+-        qDebug() << QString("Unable to start the server: %1.").arg(m_server->errorString());
+-        return;
+-    }
+-
+-    QObject::connect(m_server.data(), &QLocalServer::newConnection, this, [this]() {
+-        qDebug() << "LocalServer new connection";
+-        m_serverNode.addHostSideConnection(m_server->nextPendingConnection());
+-
+-        if (!m_isRemotingEnabled) {
+-            m_isRemotingEnabled = true;
+-            m_serverNode.enableRemoting(&m_ipcServer);
+-        }
+-    });
+-
+-    // Init Mozilla Wireguard Daemon
+     if (!server.initialize()) {
+         logger.error() << "Failed to initialize the server";
+         return;

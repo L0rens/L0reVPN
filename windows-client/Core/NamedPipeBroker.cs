@@ -29,11 +29,11 @@ public sealed class NamedPipeBroker : ILocalBroker
         }
     }
 
-    private static uint ExpectedServiceProcess()
+    internal static uint ExpectedServiceProcess(string serviceName = ServiceName)
     {
         using var manager = OpenSCManager(null, null, 1);
         if (manager.IsInvalid) throw new IOException("broker_service_query_failed");
-        using var service = OpenService(manager, ServiceName, 4);
+        using var service = OpenService(manager, serviceName, 4);
         if (service.IsInvalid ||
             !QueryServiceStatusEx(service, 0, out var status, (uint)Marshal.SizeOf<ServiceStatus>(), out _) ||
             status.State != 4 || status.ProcessId == 0)
@@ -54,7 +54,7 @@ public sealed class NamedPipeBroker : ILocalBroker
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint id);
+    internal static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint id);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern ServiceHandle OpenSCManager(string? machineName, string? databaseName, uint access);
