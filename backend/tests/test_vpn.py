@@ -158,3 +158,18 @@ class VPN(unittest.TestCase):
         finally:
             with connect() as db:
                 db.execute("UPDATE vpn_servers SET status = %s WHERE id = %s", (server["status"], server["id"]))
+
+    def test_problem_reports_are_validated_and_limited_to_owners(self):
+        report = {"platform": "windows", "app_version": "1.1.16", "comment": "Не грузит Discord",
+                  "details": "stage=Error\nmessage=broker_no_traffic"}
+        created = self.client.post("/reports", json=report, headers=self.expired)
+        self.assertEqual(created.status_code, 201, created.text)
+        self.call("POST", "/reports", {**report, "platform": "ios"}, headers=self.expired, status=422)
+        self.call("POST", "/reports", {**report, "details": ""}, headers=self.expired, status=422)
+        self.call("POST", "/reports", {**report, "comment": "x" * 1001}, headers=self.expired, status=422)
+        self.call("POST", "/reports", {**report, "details": "a\x00b"}, headers=self.expired, status=422)
+        self.call("GET", "/admin/reports", headers=self.expired, status=403)
+        self.client.post("/admin/reports/" + created.json()["id"] + "/delivered", headers=self.expired)
+        with connect() as db:
+            db.execute("UPDATE client_reports SET delivered_at = now() WHERE delivered_at IS NULL")
+

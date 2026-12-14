@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,7 +55,42 @@ func (n network) paths() (string, string) {
 	return filepath.Join(n.runtime, tunnelName+".conf"), filepath.Join(n.runtime, "driver")
 }
 
-func (n network) up(ctx context.Context, spec *lease, key string) error {
+func family(prefix netip.Prefix) string {
+	if prefix.Addr().Is4() {
+		return "-4"
+	}
+	return "-6"
+}
+
+// bypass sends the excluded prefixes through the main routing table, ahead of the tunnel's policy rules.
+func (n network) bypass(ctx context.Context, exclusions []netip.Prefix) error {
+	for _, prefix := range exclusions {
+		if _, err := n.run(ctx, "ip", family(prefix), "rule", "add", "to", prefix.String(), "lookup", "main",
+			"pref", exclusionPref); err != nil {
+			return fmt.Errorf("%w: ip rule", errTunnelSetup)
+		}
+	}
+	return nil
+}
+
+func (n network) clearBypass(ctx context.Context) {
+	for _, version := range []string{"-4", "-6"} {
+		output, err := n.run(ctx, "ip", version, "rule", "show", "pref", exclusionPref)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(output, "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if _, err := n.run(ctx, "ip", version, "rule", "del", "pref", exclusionPref); err != nil {
+				break
+			}
+		}
+	}
+}
+
+func (n network) up(ctx context.Context, spec *lease, key string, exclusions []netip.Prefix) error {
 	mode := "amneziawg"
 	quick, tool := "awg-quick", "awg"
 	var err error
@@ -105,6 +141,9 @@ func (n network) up(ctx context.Context, spec *lease, key string) error {
 			}
 		}
 	}
+	if err = n.bypass(ctx, exclusions); err != nil {
+		return err
+	}
 	return n.waitHandshake(ctx, spec.ServerKey, tool)
 }
 
@@ -133,6 +172,7 @@ func (n network) waitHandshake(ctx context.Context, key, tool string) error {
 }
 
 func (n network) down(ctx context.Context) error {
+	n.clearBypass(ctx)
 	config, marker := n.paths()
 	mode, err := os.ReadFile(marker)
 	if errors.Is(err, os.ErrNotExist) {

@@ -29,8 +29,12 @@ func (b *broker) apply(ctx context.Context, req request) error {
 		if err := validateTunnel(req.Lease, req.PrivateKey, now); err != nil {
 			return err
 		}
+		exclusions, err := validExclusions(req.Exclusions)
+		if err != nil {
+			return err
+		}
 		b.expiry = req.Lease.LeaseExpires
-		if err := b.network.up(ctx, req.Lease, req.PrivateKey); err != nil {
+		if err := b.network.up(ctx, req.Lease, req.PrivateKey, exclusions); err != nil {
 			b.expiry = now
 			b.cleanup()
 			return err

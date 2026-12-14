@@ -42,6 +42,9 @@ internal sealed class MainWindow : Window
     private TextBlock? remainingText;
     private TextBlock? expiryText;
     private TextBlock? sessionText;
+    private TextBlock? retryText;
+    private NetworkWatch? network;
+    private DateTimeOffset lastTick = DateTimeOffset.UtcNow;
     private Border? subscriptionFill;
     private Grid? subscriptionTrack;
     private readonly CancellationTokenSource lifetime = new();
@@ -59,6 +62,8 @@ internal sealed class MainWindow : Window
     public MainWindow(VpnController controller)
     {
         this.controller = controller;
+        controller.AutoReconnect = AutoReconnectSetting.Enabled;
+        controller.Exclusions = SplitTunnelList.ResolveAsync;
         address = Settings.Origin;
         Title = "L0reVPN";
         Width = MinWidth = MaxWidth = 700;
@@ -79,7 +84,11 @@ internal sealed class MainWindow : Window
             await HideToTrayAsync();
         };
         countdown.Tick += (_, _) => UpdateSubscription();
-        clock.Tick += (_, _) => UpdateSession();
+        clock.Tick += (_, _) =>
+        {
+            UpdateSession();
+            UpdateRetry();
+        };
         controller.Changed += update => Dispatcher.UIThread.Post(() =>
         {
             view = update;
@@ -90,9 +99,13 @@ internal sealed class MainWindow : Window
         });
         timer.Tick += async (_, _) =>
         {
+            // A long gap between ticks means the computer slept: check the tunnel right away.
+            var now = DateTimeOffset.UtcNow;
+            var resumed = now - lastTick > TimeSpan.FromSeconds(90);
+            lastTick = now;
             if (busy || tickRunning || view.Account is null) return;
             tickRunning = true;
-            try { await controller.TickAsync(lifetime.Token); }
+            try { await (resumed ? controller.WakeAsync(lifetime.Token) : controller.TickAsync(lifetime.Token)); }
             finally { tickRunning = false; }
         };
         Opened += async (_, _) =>
@@ -101,6 +114,14 @@ internal sealed class MainWindow : Window
             timer.Start();
             countdown.Start();
             clock.Start();
+            network = new NetworkWatch();
+            network.Changed += () => Dispatcher.UIThread.Post(async () =>
+            {
+                if (view.Account is null || lifetime.IsCancellationRequested) return;
+                // Windows pins the server route to the old gateway, so rebuild the tunnel there;
+                // on Linux wg-quick follows the new route by itself and the retry logic is enough.
+                await controller.NetworkChangedAsync(OperatingSystem.IsWindows(), lifetime.Token);
+            });
             if (Application.Current?.PlatformSettings is { } platform)
                 platform.ColorValuesChanged += (_, _) => Dispatcher.UIThread.Post(() =>
                 {
@@ -122,6 +143,8 @@ internal sealed class MainWindow : Window
 
     public bool CanToggle => !busy && !IsConnecting &&
         (view.Stage == VpnStage.Connected || CanConnect);
+    private bool RetryPending => view.RetryAt is not null && view.Stage is not VpnStage.Connected and not VpnStage.Connecting
+        and not VpnStage.Reconnecting and not VpnStage.Disconnecting;
     public bool Connected => view.Stage == VpnStage.Connected;
     private bool IsConnecting => view.Stage is VpnStage.Connecting or VpnStage.Disconnecting or VpnStage.Reconnecting;
     private bool CanConnect => view.Subscription?.Active == true &&
@@ -273,6 +296,7 @@ internal sealed class MainWindow : Window
     {
         timer.Stop();
         countdown.Stop();
+        network?.Dispose();
         try { await controller.DisconnectAsync(lifetime.Token); }
         finally
         {
@@ -297,6 +321,7 @@ internal sealed class MainWindow : Window
         serverScroll = null;
         subscriptionTrack = null;
         sessionText = null;
+        retryText = null;
         Background = B(P.Bg);
         shell.Background = B(P.Bg);
         shell.BorderBrush = B(P.Stroke);
@@ -305,6 +330,7 @@ internal sealed class MainWindow : Window
         {
             "settings" => DrawSettings(),
             "author" => DrawAuthor(),
+            "split" => DrawSplit(),
             _ => DrawHome(offset),
         };
         TrayMenuChanged?.Invoke();
@@ -349,7 +375,7 @@ internal sealed class MainWindow : Window
             ChangeTheme(P.Light ? ThemeChoice.DarkMode : ThemeChoice.LightMode);
             return Task.CompletedTask;
         }));
-        var inSettings = screen is "settings" or "author";
+        var inSettings = screen is "settings" or "author" or "split";
         var settingsLabel = inSettings ? "К подключению" : "Настройки";
         settingsButton = HeaderButton(inSettings ? HomePath : GearPath, settingsLabel, () =>
         {
@@ -471,6 +497,7 @@ internal sealed class MainWindow : Window
             VpnStage.Error => "Ошибка VPN",
             _ => active ? "VPN отключён" : "VPN недоступен",
         };
+        if (RetryPending) heading = "Нет связи";
         var statusColor = view.Stage == VpnStage.Connected ? P.Good :
             view.Stage is VpnStage.Error or VpnStage.ServerUnavailable ? P.Warn : P.Text;
         var halo = view.Stage switch
@@ -517,6 +544,12 @@ internal sealed class MainWindow : Window
             UpdateSession();
             summary.Children.Add(sessionText);
         }
+        if (RetryPending)
+        {
+            retryText = Tech("", 11, B(P.Accent), true);
+            UpdateRetry();
+            summary.Children.Add(retryText);
+        }
         connection.Children.Add(summary);
         content.Children.Add(connection);
         if (active && subscription?.ExpiresAt is not null)
@@ -544,11 +577,26 @@ internal sealed class MainWindow : Window
                 Orientation = Orientation.Horizontal, Spacing = 8,
                 Children = { Glyph(PowerPath, primary ? ink : B(P.Warn), 15), Label(action, 13.5, ink, true) },
             };
+            if (RetryPending) ((TextBlock)powerLabel.Children[1]).Text = action = "Повторить сейчас";
             var power = Button(powerLabel, ToggleConnectionAsync, primary);
             power.MinHeight = 42;
             AutomationProperties.SetName(power, action);
             power.IsEnabled = CanToggle;
-            footer.Children.Add(power);
+            if (RetryPending)
+            {
+                var stop = Button(Glyph(ClosePath, B(P.Muted), 13), () => DoAsync(() => controller.DisconnectAsync(lifetime.Token)));
+                stop.Width = 42;
+                stop.MinHeight = 42;
+                stop.Padding = new Thickness(0);
+                AutomationProperties.SetName(stop, "Остановить автоповтор");
+                ToolTip.SetTip(stop, "Остановить автоповтор");
+                var row = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 7 };
+                row.Children.Add(power);
+                Grid.SetColumn(stop, 1);
+                row.Children.Add(stop);
+                footer.Children.Add(row);
+            }
+            else footer.Children.Add(power);
         }
         else if (view.Account is { } account)
         {
@@ -569,6 +617,13 @@ internal sealed class MainWindow : Window
         Grid.SetRow(footer, 2);
         content.Children.Add(footer);
         return Hero(content, 15);
+    }
+
+    private void UpdateRetry()
+    {
+        if (retryText is null || view.RetryAt is not { } at) return;
+        var left = (int)Math.Ceiling((at - DateTimeOffset.UtcNow).TotalSeconds);
+        retryText.Text = left > 0 ? $"Автоповтор через {left} с" : "Автоповтор…";
     }
 
     private void UpdateSession()
@@ -855,6 +910,8 @@ internal sealed class MainWindow : Window
     private const string InfoPath = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z";
     private const string HeartPath = "M12 21 10.6 19.7C5.4 15 2 12 2 8.3 2 5.3 4.3 3 7.3 3c1.7 0 3.3.8 4.7 2.1C13.4 3.8 15 3 16.7 3 19.7 3 22 5.3 22 8.3c0 3.7-3.4 6.7-8.6 11.4L12 21Z";
     private const string LogoutPath = "M10 3H4v18h6v-2H6V5h4V3Zm6.6 4.4L15.2 8.8 17.4 11H9v2h8.4l-2.2 2.2 1.4 1.4L21.2 12l-4.6-4.6Z";
+    private const string SplitPath = "M14 4h6v6l-2.3-2.3-4.3 4.3-1.4-1.4 4.3-4.3L14 4ZM4 4h6L7.7 6.3 13 11.6V20h-2v-7.6L6.3 7.7 4 10V4Z";
+    private const string ReportPath = "M12 2 1 21h22L12 2Zm1 16h-2v-2h2v2Zm0-4h-2v-4h2v4Z";
     private const string LogPath = "M6 2h9l5 5v15H6V2Zm8 1.5V8h4.5L14 3.5ZM8 12v2h8v-2H8Zm0 4v2h8v-2H8Z";
 
     private static PathIcon Glyph(string path, IBrush color, double size) => new()
@@ -885,7 +942,7 @@ internal sealed class MainWindow : Window
         preferences.Children.Add(Label("Настройки", 17, B(P.Text), true));
         preferences.Children.Add(Section("Оформление"));
         preferences.Children.Add(ThemeSelector());
-        preferences.Children.Add(Section("Запуск"));
+        preferences.Children.Add(Section("Подключение"));
         if (OperatingSystem.IsWindows())
             preferences.Children.Add(Switch("Запускать вместе с Windows", Settings.AutoStartEnabled(),
                 enabled => { if (OperatingSystem.IsWindows()) Settings.AutoStart(enabled); }));
@@ -893,7 +950,12 @@ internal sealed class MainWindow : Window
             preferences.Children.Add(Switch("Запускать при входе в систему", Settings.LinuxAutoStartEnabled,
                 Settings.LinuxAutoStart));
         resume = File.Exists(Path.Combine(Settings.Data, "resume"));
-        preferences.Children.Add(Switch("Восстанавливать подключение", resume, enabled =>
+        preferences.Children.Add(Switch("Автопереподключение", AutoReconnectSetting.Enabled, enabled =>
+        {
+            AutoReconnectSetting.Set(enabled);
+            controller.AutoReconnect = enabled;
+        }));
+        preferences.Children.Add(Switch("Подключаться при запуске", resume, enabled =>
         {
             Directory.CreateDirectory(Settings.Data);
             resume = enabled;
@@ -907,9 +969,17 @@ internal sealed class MainWindow : Window
         Grid.SetRow(version, 1);
         left.Children.Add(version);
 
-        var actions = new StackPanel { Spacing = 6 };
+        var actions = new StackPanel { Spacing = 5 };
         actions.Children.Add(Label("Аккаунт", 17, B(P.Text), true));
         actions.Children.Add(AccountRow());
+        var split = SplitTunnelList.Load().Count;
+        actions.Children.Add(MenuItem(SplitPath, split == 0 ? "Раздельный туннель" : $"Раздельный туннель · {split}", () =>
+        {
+            screen = "split";
+            Draw();
+            return Task.CompletedTask;
+        }));
+        actions.Children.Add(MenuItem(ReportPath, "Сообщить о проблеме", ReportDialog));
         actions.Children.Add(MenuItem(DevicesPath, "Устройства", () => DoAsync(async () =>
         {
             var devices = await controller.DevicesAsync(lifetime.Token);
@@ -924,13 +994,203 @@ internal sealed class MainWindow : Window
             Draw();
             return Task.CompletedTask;
         }));
-        if (OperatingSystem.IsWindows()) actions.Children.Add(MenuItem(LogPath, "Журнал сбоев", OpenFailureLog));
         actions.Children.Add(MenuItem(LogoutPath, "Выйти из аккаунта", () => DoAsync(async () =>
         {
             SavePreferred(null);
             await controller.LogoutAsync(lifetime.Token);
         }), danger: true));
         return Pair(Card(left, 16), Card(new ScrollViewer { Content = actions }, 14));
+    }
+
+    private Control DrawSplit()
+    {
+        var entries = SplitTunnelList.Load();
+        var page = new Grid { RowDefinitions = new("Auto,Auto,Auto,*,Auto"), RowSpacing = 9 };
+
+        var header = new Grid { ColumnDefinitions = new("*,Auto") };
+        var heading = Label("Раздельный туннель", 18, B(P.Text), true);
+        heading.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(heading);
+        var back = Button("← Настройки", () =>
+        {
+            screen = "settings";
+            Draw();
+            return Task.CompletedTask;
+        });
+        back.HorizontalAlignment = HorizontalAlignment.Right;
+        Grid.SetColumn(back, 1);
+        header.Children.Add(back);
+        page.Children.Add(header);
+
+        var intro = Label("Сайты и адреса из списка открываются напрямую, мимо VPN. Всё остальное идёт через VPN.",
+            12.5, B(P.Muted));
+        Grid.SetRow(intro, 1);
+        page.Children.Add(intro);
+
+        var input = new TextBox { Watermark = "сайт.ru, 1.2.3.4 или 10.0.0.0/8", MaxLength = 300 };
+        StyleInput(input);
+        var problem = Label("", 11.5, B(P.ErrorText));
+        problem.IsVisible = false;
+        async Task AddAsync()
+        {
+            var entry = SplitTunnel.Normalize(input.Text);
+            problem.IsVisible = true;
+            if (entry is null) problem.Text = "Не похоже на сайт или IP-адрес. Пример: gosuslugi.ru или 192.168.1.0/24";
+            else if (entries.Contains(entry)) problem.Text = "Уже в списке.";
+            else if (entries.Count >= SplitTunnel.MaxEntries) problem.Text = $"Не больше {SplitTunnel.MaxEntries} записей.";
+            else
+            {
+                entries.Add(entry);
+                await SaveSplitAsync(entries);
+                return;
+            }
+        }
+        input.KeyDown += async (_, args) =>
+        {
+            if (args.Key != Avalonia.Input.Key.Enter) return;
+            args.Handled = true;
+            await AddAsync();
+        };
+        var add = Button("Добавить", AddAsync, true);
+        add.MinHeight = 34;
+        add.HorizontalAlignment = HorizontalAlignment.Right;
+        var row = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8 };
+        row.Children.Add(input);
+        Grid.SetColumn(add, 1);
+        row.Children.Add(add);
+        var form = new StackPanel { Spacing = 5, Children = { row, problem } };
+        Grid.SetRow(form, 2);
+        page.Children.Add(form);
+
+        Control list;
+        if (entries.Count == 0)
+        {
+            var empty = Label("Список пуст — весь трафик идёт через VPN, kill-switch включён.", 12.5, B(P.Muted));
+            empty.HorizontalAlignment = HorizontalAlignment.Center;
+            empty.VerticalAlignment = VerticalAlignment.Center;
+            list = empty;
+        }
+        else
+        {
+            var chips = new WrapPanel { Orientation = Orientation.Horizontal };
+            foreach (var entry in entries)
+            {
+                var remove = Button(Glyph(ClosePath, B(P.Muted), 9), () =>
+                {
+                    entries.Remove(entry);
+                    return SaveSplitAsync(entries);
+                });
+                remove.Width = 22;
+                remove.Height = 22;
+                remove.MinHeight = 0;
+                remove.Padding = new Thickness(0);
+                remove.CornerRadius = new CornerRadius(11);
+                remove.Background = Brushes.Transparent;
+                remove.BorderBrush = Brushes.Transparent;
+                AutomationProperties.SetName(remove, "Убрать " + entry);
+                var text = Tech(entry, 11.5, B(P.Text));
+                text.VerticalAlignment = VerticalAlignment.Center;
+                text.TextWrapping = TextWrapping.NoWrap;
+                chips.Children.Add(new Border
+                {
+                    Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(10, 3, 3, 3), CornerRadius = new CornerRadius(14),
+                    Background = B(P.AccentSoft), BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1),
+                    Child = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal, Spacing = 4,
+                        Children = { Glyph(SplitTunnel.IsDomain(entry) ? GlobePath : SplitPath, B(P.Accent), 12), text, remove },
+                    },
+                });
+            }
+            list = new ScrollViewer { Content = chips, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        }
+        Grid.SetRow(list, 3);
+        page.Children.Add(list);
+
+        var footer = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 10 };
+        var note = Label(entries.Count > 0
+            ? "Пока список не пуст, kill-switch выключен. Сайты с CDN могут частично идти через VPN."
+            : "Изменения применяются при следующем подключении.", 11, B(entries.Count > 0 ? P.Warn : P.Muted));
+        note.VerticalAlignment = VerticalAlignment.Center;
+        footer.Children.Add(note);
+        if (Connected)
+        {
+            var apply = Button("Применить сейчас", () => DoAsync(() => controller.ReconnectAsync(lifetime.Token)));
+            apply.HorizontalAlignment = HorizontalAlignment.Right;
+            AutomationProperties.SetName(apply, "Переподключиться и применить список");
+            Grid.SetColumn(apply, 1);
+            footer.Children.Add(apply);
+        }
+        Grid.SetRow(footer, 4);
+        page.Children.Add(footer);
+        return Card(page, 16);
+    }
+
+    private Task SaveSplitAsync(List<string> entries)
+    {
+        try { SplitTunnelList.Save(entries); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
+        {
+            return MessageDialog("Раздельный туннель", "Не удалось сохранить список: нет доступа к папке настроек.");
+        }
+        Draw();
+        return Task.CompletedTask;
+    }
+
+    private async Task ReportDialog()
+    {
+        var dialog = Dialog("Сообщить о проблеме");
+        dialog.Height = 430;
+        var body = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
+        body.Children.Add(Label("Отчёт уйдёт администратору в Telegram: состояние VPN, версия приложения, серверы и " +
+            "журнал ошибок. Пароли, ключи и список раздельного туннеля не отправляются.", 12.5, B(P.Muted)));
+        var comment = new TextBox
+        {
+            Watermark = "Что случилось? Например: не открывается Discord", AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap, MaxLength = 1000, Height = 96,
+        };
+        StyleInput(comment);
+        comment.VerticalContentAlignment = VerticalAlignment.Top;
+        body.Children.Add(comment);
+        var status = Label("", 12.5, B(P.Text));
+        status.IsVisible = false;
+        body.Children.Add(status);
+        using var sending = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        dialog.Closed += (_, _) => sending.Cancel();
+        Button send = null!;
+        send = Button("Отправить", async () =>
+        {
+            send.IsEnabled = false;
+            status.IsVisible = true;
+            status.Foreground = B(P.Text);
+            status.Text = "Собираю данные и отправляю…";
+            try
+            {
+                var details = await ProblemReport.BuildAsync(controller.Current, sending.Token);
+                await controller.SendReportAsync(comment.Text, details, sending.Token);
+                status.Foreground = B(P.Good);
+                status.Text = "Отправлено. Администратор получит отчёт в Telegram.";
+                comment.Text = "";
+            }
+            catch (ApiFailure failure) when (failure.Code == 429)
+            {
+                status.Foreground = B(P.Warn);
+                status.Text = "Слишком много отчётов. Попробуй позже.";
+                send.IsEnabled = true;
+            }
+            catch (Exception failure) when (failure is IOException or HttpRequestException or OperationCanceledException)
+            {
+                if (sending.IsCancellationRequested) return;
+                status.Foreground = B(P.Warn);
+                status.Text = "Не удалось отправить: сервер L0reVPN недоступен. Напиши администратору напрямую.";
+                send.IsEnabled = true;
+            }
+        }, true);
+        send.IsEnabled = view.Account is not null;
+        body.Children.Add(send);
+        if (OperatingSystem.IsWindows()) body.Children.Add(Button("Открыть журнал сбоев", OpenFailureLog));
+        body.Children.Add(Button("Закрыть", () => { dialog.Close(); return Task.CompletedTask; }));
+        await dialog.ShowDialog(this);
     }
 
     private Control AccountRow()
@@ -1059,8 +1319,8 @@ internal sealed class MainWindow : Window
         }
         var button = Button(content, click);
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        button.Padding = new Thickness(11, 5);
-        button.MinHeight = 36;
+        button.Padding = new Thickness(11, 4);
+        button.MinHeight = 33;
         button.CornerRadius = new CornerRadius(10);
         button.Background = B(P.PanelAlt);
         AutomationProperties.SetName(button, caption);
@@ -1267,6 +1527,15 @@ internal sealed class MainWindow : Window
 
     private static Control Field(string title, TextBox input)
     {
+        StyleInput(input);
+        return new StackPanel
+        {
+            Spacing = 4, Children = { Label(title, 11.5, B(P.Muted), true), input },
+        };
+    }
+
+    private static void StyleInput(TextBox input)
+    {
         input.MinHeight = 34;
         input.Padding = new Thickness(10, 6);
         input.CornerRadius = new CornerRadius(9);
@@ -1286,10 +1555,6 @@ internal sealed class MainWindow : Window
         input.Resources["TextControlPlaceholderForegroundPointerOver"] = B(P.Muted);
         input.Resources["TextControlPlaceholderForegroundFocused"] = B(P.Muted);
         input.Resources["TextControlSelectionHighlightColor"] = B(P.AccentStroke);
-        return new StackPanel
-        {
-            Spacing = 4, Children = { Label(title, 11.5, B(P.Muted), true), input },
-        };
     }
 
     private static Border Card(Control content, double padding = 22) => new()

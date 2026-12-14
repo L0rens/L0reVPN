@@ -12,6 +12,29 @@ public enum ApiRoute { None, Dns, Direct, Relay }
 public static class FailureLog
 {
     private static readonly object Gate = new();
+    private static readonly Queue<string> RecentLines = new();
+
+    /// <summary>The latest failures and connection events of this run (all platforms), for problem reports.</summary>
+    public static string[] Recent()
+    {
+        lock (Gate) return RecentLines.ToArray();
+    }
+
+    /// <summary>Records a connection event such as an automatic reconnect. Names are fixed codes, never user data.</summary>
+    public static void Note(string code, int attempt = 0)
+    {
+        if (!Regex.IsMatch(code, @"\A[a-z_]{1,40}\z")) return;
+        Remember($"{DateTimeOffset.UtcNow:O} event={code}" + (attempt > 0 ? $" attempt={attempt}" : ""));
+    }
+
+    private static void Remember(string line)
+    {
+        lock (Gate)
+        {
+            RecentLines.Enqueue(line);
+            while (RecentLines.Count > 60) RecentLines.Dequeue();
+        }
+    }
     public static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "L0reVPN", "failures.log");
 
@@ -49,6 +72,7 @@ public static class FailureLog
 
     public static void Write(FailureStage stage, Exception failure, ApiRoute route = ApiRoute.None, int attempt = 0)
     {
+        Remember($"{DateTimeOffset.UtcNow:O} stage={stage} route={route} attempt={attempt} code={Code(failure)}");
         if (!OperatingSystem.IsWindows()) return;
         try { Append(FilePath, stage, failure, route, attempt); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException

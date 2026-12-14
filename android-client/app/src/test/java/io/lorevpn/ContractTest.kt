@@ -12,6 +12,13 @@ class ContractTest {
         assertEquals("https://api.vpn.test/api/", apiOrigin("https://api.vpn.test")!!.toString())
     }
 
+    @Test fun retryBackOffGrowsAndIsCapped() {
+        assertEquals(10L, retryDelaySeconds(1))
+        assertEquals(20L, retryDelaySeconds(2))
+        assertEquals(80L, retryDelaySeconds(4))
+        assertEquals(120L, retryDelaySeconds(9))
+    }
+
     @Test fun vipStateFollowsStatus() {
         assertEquals(Stage.Disconnected, accessStage("active"))
         assertEquals(Stage.SubscriptionExpired, accessStage("expired"))

@@ -78,6 +78,15 @@ public sealed class VpnApi(Uri origin, ISecretStore secrets, HttpClient http)
         AuthorizedAsync<Heartbeat>(HttpMethod.Post, "connections/validate", new { lease.DeviceId, lease.ServerId }, ct);
     public Task DisconnectAsync(ClientLease lease, CancellationToken ct) =>
         AuthorizedAsync<JsonElement>(HttpMethod.Post, "connections/disconnect", new { lease.DeviceId, lease.ServerId }, ct);
+    public Task ReportAsync(string? comment, string details, CancellationToken ct) =>
+        AuthorizedAsync<JsonElement>(HttpMethod.Post, "reports", new
+        {
+            platform = OperatingSystem.IsWindows() ? "windows" : "linux",
+            appVersion = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3),
+            comment = string.IsNullOrWhiteSpace(comment) ? null : Clean(comment.Trim())[..Math.Min(Clean(comment.Trim()).Length, 1000)],
+            details = Clean(details.Length > 16000 ? details[^16000..] : details),
+        }, ct);
+    private static string Clean(string value) => value.Replace("\0", "");
     public Task EventAsync(ClientLease lease, string eventType, CancellationToken ct) =>
         AuthorizedAsync<JsonElement>(HttpMethod.Post, "connections/events", new { lease.DeviceId, lease.ServerId, eventType }, ct);
 

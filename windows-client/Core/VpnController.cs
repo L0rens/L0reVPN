@@ -13,9 +13,22 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
     private VpnApi? api;
     private ClientLease? connected;
     private ClientView current = new();
+    // The server the user wants to be connected to; kept while the tunnel is down so it can be restored.
+    private Guid? desired;
+    private int retries;
+    private DateTimeOffset retryAt;
 
     public ClientView Current => current;
     public event Action<ClientView>? Changed;
+
+    /// <summary>Restore the connection by itself after failures, sleep and network changes.</summary>
+    public bool AutoReconnect { get; set; } = true;
+
+    /// <summary>Prefixes to route past the tunnel, resolved right before every tunnel start.</summary>
+    public Func<CancellationToken, Task<string[]>>? Exclusions { get; set; }
+
+    internal static TimeSpan RetryDelay(int attempt) =>
+        TimeSpan.FromSeconds(Math.Min(120, 10 * Math.Pow(2, Math.Max(0, attempt - 1))));
 
     private static bool CanProbe(ClientView view) =>
         view.Stage is VpnStage.Disconnected or VpnStage.Connected or VpnStage.Error or VpnStage.ServerUnavailable;
@@ -45,6 +58,8 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
     public Task RefreshAsync(CancellationToken ct) => RunAsync(() => LoadCatalogAsync(ct), ct);
     public Task ConnectAsync(Guid server, CancellationToken ct) => RunAsync(async () =>
     {
+        desired = server;
+        retries = 0;
         var previous = connected?.ServerId;
         if (previous == server) return;
         if (previous.HasValue)
@@ -71,14 +86,17 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
 
     public Task DisconnectAsync(CancellationToken ct) => RunAsync(async () =>
     {
-        Publish(current with { Stage = VpnStage.Disconnecting });
+        desired = null;
+        retries = 0;
+        Publish(current with { Stage = VpnStage.Disconnecting, RetryAt = null });
         await DropAsync(ct);
-        Publish(current with { Stage = VpnStage.Disconnected, ConnectedServer = null, ConnectedAt = null });
+        Publish(current with { Stage = VpnStage.Disconnected, ConnectedServer = null, ConnectedAt = null, Message = null });
         StartLatencyProbe(ct);
     }, ct);
 
     public Task LogoutAsync(CancellationToken ct) => RunAsync(async () =>
     {
+        desired = null;
         await DropAsync(ct);
         try { await Api().LogoutAsync(ct); }
         finally
@@ -107,6 +125,12 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         var lease = connected;
         if (lease is null)
         {
+            if (desired is { } target && AutoReconnect && DateTimeOffset.UtcNow >= retryAt)
+            {
+                FailureLog.Note("auto_reconnect", retries + 1);
+                await AttemptAsync(target, true, ct);
+                return;
+            }
             await LoadCatalogAsync(ct);
             return;
         }
@@ -134,6 +158,15 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 connected = lease with { LeaseExpiresAt = response.LeaseExpiresAt };
             }
         }
+        catch (ApiFailure failure) when (failure.Code == 409 && AutoReconnect && desired is not null &&
+            !failure.Detail.StartsWith("vip_", StringComparison.Ordinal))
+        {
+            // The lease ran out (often after sleep): provision a new one on the same server.
+            FailureLog.Note("lease_expired_reconnect");
+            await DropAsync(ct);
+            await AttemptAsync(lease.ServerId, true, ct);
+            return;
+        }
         catch (ApiFailure failure) when (failure.Code is 401 or 403 or 409)
         {
             await DropAsync(ct);
@@ -148,6 +181,51 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         }
         await LoadCatalogAsync(ct);
     }, ct);
+
+    /// <summary>The physical network changed (another Wi-Fi, cable, back online).</summary>
+    /// <param name="reconnect">Rebuild a working tunnel at once (Windows pins the route to the old gateway).</param>
+    public Task NetworkChangedAsync(bool reconnect, CancellationToken ct) => RunAsync(async () =>
+    {
+        if (current.Account is null || !AutoReconnect) return;
+        if (connected is { } lease)
+        {
+            if (!reconnect) return;
+            FailureLog.Note("network_changed_reconnect");
+            await DropAsync(ct);
+            await AttemptAsync(lease.ServerId, true, ct);
+        }
+        else if (desired is { } target)
+        {
+            FailureLog.Note("network_changed_retry");
+            retries = 0;
+            await AttemptAsync(target, true, ct);
+        }
+    }, ct);
+
+    /// <summary>Rebuilds the tunnel on the same server, for example to apply a new split-tunnel list.</summary>
+    public Task ReconnectAsync(CancellationToken ct) => RunAsync(async () =>
+    {
+        if (connected is not { } lease) return;
+        await DropAsync(ct);
+        await AttemptAsync(lease.ServerId, true, ct);
+    }, ct);
+
+    /// <summary>The computer woke up: check the tunnel now and retry without waiting for the back-off.</summary>
+    public Task WakeAsync(CancellationToken ct)
+    {
+        FailureLog.Note("resumed");
+        retries = 0;
+        retryAt = DateTimeOffset.MinValue;
+        return TickAsync(ct);
+    }
+
+    /// <summary>Sends a problem report to the administrators (through the Telegram bot).</summary>
+    public async Task SendReportAsync(string? comment, string details, CancellationToken ct)
+    {
+        await guard.WaitAsync(ct);
+        try { await Api().ReportAsync(comment, details, ct); }
+        finally { guard.Release(); }
+    }
 
     private VpnApi Api() => api ?? throw new ApiFailure(401, "authentication_required");
 
@@ -292,10 +370,14 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 if (lease.DeviceId != device.Id || lease.ServerId != server) throw new IOException("invalid_lease");
                 connected = lease;
                 await RecordAsync(lease, "connect_started", ct);
-                await broker.SendAsync(new("up", lease, key), ct);
+                var excluded = Exclusions is null ? null : await Exclusions(ct);
+                await broker.SendAsync(new("up", lease, key, Exclusions: excluded is { Length: > 0 } ? excluded : null), ct);
                 if (createTunnelClient != null) Api().TunnelHttp = createTunnelClient(Api().Origin, lease);
                 await CheckConnectionAsync(lease, ct);
-                Publish(current with { Stage = VpnStage.Connected, ConnectedServer = server, ConnectedAt = DateTimeOffset.Now });
+                desired = server;
+                retries = 0;
+                Publish(current with { Stage = VpnStage.Connected, ConnectedServer = server, ConnectedAt = DateTimeOffset.Now,
+                    RetryAt = null, Message = null });
                 StartLatencyProbe(ct);
                 await RecordAsync(lease, "connected", ct);
                 return;
@@ -373,9 +455,37 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
     private async Task RunAsync(Func<Task> action, CancellationToken ct)
     {
         await guard.WaitAsync(ct);
-        try { await action(); }
+        try
+        {
+            var failed = !await RunGuardedAsync(action, ct);
+            if (failed && connected is null && desired is not null && AutoReconnect && current.Account is not null)
+            {
+                retries++;
+                retryAt = DateTimeOffset.UtcNow + RetryDelay(retries);
+                Publish(current with { RetryAt = retryAt });
+            }
+            else if (current.RetryAt is not null && (connected is not null || desired is null))
+                Publish(current with { RetryAt = null });
+        }
+        finally { guard.Release(); }
+    }
+
+    private static bool Permanent(ApiFailure failure) =>
+        failure.Code is 401 or 403 or 404 or 422 ||
+        failure.Detail is "client_update_required" or "device_revoked" or "device_registration_denied" or "peer_revoked" ||
+        failure.Detail.StartsWith("vip_", StringComparison.Ordinal);
+
+    /// <returns>false when the action failed.</returns>
+    private async Task<bool> RunGuardedAsync(Func<Task> action, CancellationToken ct)
+    {
+        try
+        {
+            await action();
+            return true;
+        }
         catch (ApiFailure failure)
         {
+            if (Permanent(failure)) desired = null;
             FailureLog.Write(FailureStage.Api, failure);
             if (failure.Code == 401)
             {
@@ -407,9 +517,12 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                     },
                 });
             }
+            return false;
         }
         catch (Exception failure) when (failure is IOException or HttpRequestException or TimeoutException or OperationCanceledException or FormatException)
         {
+            if (ct.IsCancellationRequested) desired = null;
+            if (failure.Message is "broker_permission" or "broker_awg_missing" or "broker_invalid_exclusions") desired = null;
             if (!ct.IsCancellationRequested) FailureLog.Write(FailureStage.Client, failure);
             Publish(current with
             {
@@ -432,13 +545,14 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                     var message when message.StartsWith("amneziawg_stopped_", StringComparison.Ordinal) =>
                         $"Служба AmneziaWG остановилась. Коды Windows и туннеля {message["amneziawg_stopped_".Length..].Replace('_', '/')}.",
                     "broker_invalid_lease" => "Время VPN-сеанса истекло. Проверь дату и время Windows.",
+                    "broker_invalid_exclusions" => "Список раздельного туннеля не принят. Проверь адреса в настройках.",
                     "broker_failure" => "Системная служба VPN не выполнила команду.",
                     "api_unreachable" => "Сервер входа недоступен напрямую и через Хельсинки.",
                     _ when failure is HttpRequestException => "Запрос к API L0reVPN не прошёл. Проверь связь с сервером API.",
                     _ => "Не удалось подключиться к выбранному узлу.",
                 },
             });
+            return false;
         }
-        finally { guard.Release(); }
     }
 }

@@ -13,6 +13,7 @@ from .auth import router as auth_router
 from .db import connect
 from .legal import router as legal_router
 from .maintenance import maintain
+from .reports import router as reports_router
 from .vpn import router as vpn_router
 
 @asynccontextmanager
@@ -38,6 +39,7 @@ app.include_router(auth_router)
 app.include_router(vpn_router)
 app.include_router(admin_router)
 app.include_router(legal_router)
+app.include_router(reports_router)
 
 
 @app.exception_handler(RequestValidationError)

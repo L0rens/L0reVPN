@@ -3,6 +3,9 @@ package io.lorevpn
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -66,6 +69,11 @@ internal class VpnController(private val app: Application) {
     private var active: Lease? = null
     private var heartbeat: Job? = null
     private var latencyProbe: Job? = null
+    // The server the user wants; kept while the tunnel is down so it can be restored automatically.
+    private var wanted: String? = null
+    private var retryJob: Job? = null
+    private var retries = 0
+    private val events = ArrayDeque<String>()
     private val tunnel = object : Tunnel {
         override fun getName() = "l0revpn"
         override fun onStateChange(newState: Tunnel.State) {
@@ -82,6 +90,21 @@ internal class VpnController(private val app: Application) {
     }
 
     init {
+        stateFlow.update {
+            it.copy(autoReconnect = preferences.getBoolean("auto_reconnect", true), excludedApps = excludedApps().size)
+        }
+        runCatching {
+            app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        // Back online or on another network: retry at once instead of waiting for the back-off.
+                        if (retryJob?.isActive == true) {
+                            note("network_available")
+                            scheduleRetry(immediately = true)
+                        }
+                    }
+                })
+        }
         scope.launch {
             exclusive.withLock {
                 try {
@@ -238,6 +261,8 @@ internal class VpnController(private val app: Application) {
     }
 
     fun logout() = submit {
+        wanted = null
+        cancelRetry()
         latencyProbe?.cancel()
         stopActive()
         try {
@@ -245,7 +270,7 @@ internal class VpnController(private val app: Application) {
         } finally {
             api?.clear()
             account = null
-            stateFlow.value = VpnState(loading = false)
+            stateFlow.value = VpnState(loading = false, autoReconnect = state.value.autoReconnect, excludedApps = state.value.excludedApps)
         }
     }
 
@@ -255,6 +280,8 @@ internal class VpnController(private val app: Application) {
 
     fun connect() = submit {
         val server = state.value.selected ?: throw ApiFailure(503, "server_unavailable")
+        wanted = server
+        cancelRetry()
         val previous = active?.server
         if (previous == server) return@submit
         if (previous != null) {
@@ -279,11 +306,157 @@ internal class VpnController(private val app: Application) {
                 stateFlow.update { it.copy(error = "Смена узла не удалась. Вернулись на прежний.") }
             }
             heartbeat = scope.launch { heartbeatLoop() }
+            wanted = active?.server ?: server
         } catch (failure: Exception) {
             stopActive()
             runCatching { loadCatalog() }
+            if (recoverable(failure)) scheduleRetry() else wanted = null
             throw failure
         }
+    }
+
+    private fun recoverable(failure: Exception): Boolean {
+        val api = failure as? ApiFailure ?: return failure is IOException || failure is BackendException
+        return api.code == 429 || api.code == 409 && api.detail == "peer_unavailable" || api.code >= 500
+    }
+
+    private fun note(event: String) {
+        synchronized(events) {
+            events.addLast("${Instant.now()} $event")
+            while (events.size > 60) events.removeFirst()
+        }
+    }
+
+    private fun cancelRetry() {
+        retryJob?.cancel()
+        retryJob = null
+        retries = 0
+        stateFlow.update { it.copy(retryAt = null) }
+    }
+
+    /** Keeps trying to restore the wanted server with a growing pause, until it works or the user stops it. */
+    private fun scheduleRetry(immediately: Boolean = false) {
+        if (!state.value.autoReconnect || wanted == null) return
+        retryJob?.cancel()
+        if (immediately) retries = 0
+        val pause = if (immediately) 2L else retryDelaySeconds(++retries)
+        stateFlow.update { it.copy(retryAt = Instant.now().plusSeconds(pause)) }
+        retryJob = scope.launch {
+            delay(pause * 1000)
+            exclusive.withLock {
+                val target = wanted ?: return@withLock
+                if (active != null || state.value.login == null) return@withLock
+                note("auto_reconnect $retries")
+                stateFlow.update { it.copy(retryAt = null, error = null) }
+                try {
+                    startMonitor()
+                    connectWithRetry(target, reconnect = true)
+                    heartbeat = scope.launch { heartbeatLoop() }
+                    retries = 0
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    stopActive()
+                    applyFailure(failure)
+                    if (recoverable(failure)) scope.launch { scheduleRetry() } else wanted = null
+                }
+            }
+        }
+    }
+
+    fun setAutoReconnect(enabled: Boolean) {
+        preferences.edit().putBoolean("auto_reconnect", enabled).apply()
+        stateFlow.update { it.copy(autoReconnect = enabled) }
+        if (!enabled) cancelRetry()
+    }
+
+    fun excludedApps(): Set<String> {
+        val stored: Set<String>? = preferences.getStringSet("excluded_apps", null)
+        return stored?.toSet() ?: emptySet()
+    }
+
+    fun setExcluded(packageName: String, excluded: Boolean) {
+        val apps = excludedApps().toMutableSet()
+        if (excluded) apps.add(packageName) else apps.remove(packageName)
+        preferences.edit().putStringSet("excluded_apps", apps).apply()
+        stateFlow.update { it.copy(excludedApps = apps.size) }
+    }
+
+    fun launchableApps(): List<InstalledApp> {
+        val manager = app.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        @Suppress("DEPRECATION")
+        val activities = manager.queryIntentActivities(launcher, 0)
+        return activities.mapNotNull { info ->
+            val name = info.activityInfo?.packageName ?: return@mapNotNull null
+            if (name == app.packageName) null else InstalledApp(name, info.loadLabel(manager).toString())
+        }.distinctBy { it.packageName }.sortedBy { it.label.lowercase() }
+    }
+
+    /** Excluded apps that are still installed: Android refuses to start the VPN with an unknown package. */
+    private fun installedExclusions(): List<String> = excludedApps().filter { name ->
+        name != app.packageName && try {
+            app.packageManager.getPackageInfo(name, 0)
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+    }
+
+    /** Rebuilds the tunnel on the same server, for example to apply the split-tunnel list. */
+    fun reconnect() = submit {
+        val lease = active ?: return@submit
+        attemptedDown()
+        try {
+            connectWithRetry(lease.server, reconnect = true)
+        } catch (failure: Exception) {
+            stopActive()
+            if (recoverable(failure)) scheduleRetry()
+            throw failure
+        }
+    }
+
+    fun sendReport(comment: String) = scope.launch {
+        stateFlow.update { it.copy(reportBusy = true, reportStatus = "Отправляю…") }
+        val result = try {
+            val payload = obj("platform" to "android", "app_version" to BuildConfig.VERSION_NAME,
+                "details" to reportDetails().takeLast(16000).replace("\u0000", ""))
+            comment.trim().replace("\u0000", "").take(1000).takeIf { it.isNotEmpty() }?.let { payload.put("comment", it) }
+            api().authorized("reports", payload)
+            "Отправлено. Администратор получит отчёт в Telegram."
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: ApiFailure) {
+            if (failure.code == 429) "Слишком много отчётов. Попробуй позже."
+            else "Не удалось отправить (HTTP ${failure.code}). Напиши администратору напрямую."
+        } catch (failure: Exception) {
+            "Не удалось отправить: сервер L0reVPN недоступен. Напиши администратору напрямую."
+        }
+        stateFlow.update { it.copy(reportBusy = false, reportStatus = result) }
+    }
+
+    fun clearReportStatus() = stateFlow.update { it.copy(reportStatus = null) }
+
+    private fun reportDetails(): String {
+        val current = state.value
+        val node = { id: String? -> current.nodes.firstOrNull { it.id == id }?.let { "${it.name} (${it.city}, ${it.country}, ${it.status}, пинг ${it.ping ?: "—"} мс)" } ?: "—" }
+        val lines = mutableListOf(
+            "Приложение: L0reVPN ${BuildConfig.VERSION_NAME} (Android)",
+            "Система: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}",
+            "Состояние: ${current.stage}" + (current.error?.let { " — $it" } ?: ""),
+            "Подключён к: " + (if (current.stage == Stage.Connected) node(current.selected) else "—") +
+                (current.connectedAt?.let { ", с $it" } ?: ""),
+            "Выбран: ${node(current.selected)}",
+            "Автоповтор: " + (current.retryAt?.toString() ?: "нет"),
+            "VIP: ${current.vip}" + (current.vipExpiry?.let { " до $it" } ?: ""),
+            "Раздельный туннель: " + if (current.excludedApps == 0) "выключен" else "${current.excludedApps} приложений",
+            "Автопереподключение: " + if (current.autoReconnect) "включено" else "выключено",
+            "Серверы: " + current.nodes.joinToString(", ") { "${it.name}=${it.status}/${it.ping ?: "—"}" },
+            "",
+            "События:",
+        )
+        synchronized(events) { lines.addAll(events) }
+        return lines.joinToString("\n")
     }
 
     private suspend fun connectWithRetry(server: String, reconnect: Boolean = false, switching: Boolean = false) {
@@ -329,7 +502,7 @@ internal class VpnController(private val app: Application) {
         val config = Config.Builder()
             .setInterface(Interface.Builder().setKeyPair(pair).parseAddresses(lease.addresses)
                 // Cloudflare through the tunnel: the node's own resolver (lease.dns) does not answer on some nodes.
-                .parseDnsServers(TUNNEL_DNS).apply {
+                .parseDnsServers(TUNNEL_DNS).excludeApplications(installedExclusions()).apply {
                 lease.amnezia?.let { profile ->
                     setJunkPacketCount(profile.getInt("jc"))
                     setJunkPacketMinSize(profile.getInt("jmin"))
@@ -412,6 +585,10 @@ internal class VpnController(private val app: Application) {
                         applyFailure(failure)
                     }
                     stopActive(cancelHeartbeat = false)
+                    if (!denied || failure is ApiFailure && failure.code == 409 && failure.detail == "peer_unavailable") {
+                        note("heartbeat_lost")
+                        scheduleRetry()
+                    } else wanted = null
                     false
                 }
             }
@@ -420,6 +597,8 @@ internal class VpnController(private val app: Application) {
     }
 
     fun disconnect() = submit {
+        wanted = null
+        cancelRetry()
         stateFlow.update { it.copy(stage = Stage.Disconnecting) }
         stopActive()
         stateFlow.update { it.copy(stage = accessStage(it.vip), connectedAt = null) }
@@ -447,6 +626,7 @@ internal class VpnController(private val app: Application) {
     }
 
     private fun applyFailure(failure: Exception) {
+        note("failure ${(failure as? ApiFailure)?.let { "${it.code}_${it.detail}" } ?: failure.javaClass.simpleName}")
         val apiFailure = failure as? ApiFailure
         val detail = apiFailure?.detail.orEmpty()
         val nativeFailure = failure as? BackendException
@@ -460,7 +640,7 @@ internal class VpnController(private val app: Application) {
             stopActive()
             api?.clear()
             account = null
-            stateFlow.value = VpnState(loading = false, error = "Сессия истекла. Войдите снова.")
+            stateFlow.value = VpnState(loading = false, autoReconnect = state.value.autoReconnect, excludedApps = state.value.excludedApps, error = "Сессия истекла. Войдите снова.")
             return
         }
         val message = when (detail) {

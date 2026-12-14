@@ -42,11 +42,12 @@ public sealed record Heartbeat(string Endpoint, string ServerPublicKey, DateTime
     public bool Changed(ClientLease lease) => Endpoint != lease.Endpoint || ServerPublicKey != lease.ServerPublicKey;
 }
 public sealed record BrokerRequest(string Action, ClientLease? Lease = null, string? PrivateKey = null,
-    DateTimeOffset? ExpiresAt = null);
+    DateTimeOffset? ExpiresAt = null, string[]? Exclusions = null);
 public sealed record BrokerResult(bool Ok, string? Error = null);
 public sealed record ClientView(Account? Account = null, VpnSubscription? Subscription = null,
     IReadOnlyList<VpnNode>? Nodes = null, VpnStage Stage = VpnStage.AuthenticationRequired,
-    Guid? ConnectedServer = null, DateTimeOffset? ConnectedAt = null, string? Message = null);
+    Guid? ConnectedServer = null, DateTimeOffset? ConnectedAt = null, string? Message = null,
+    DateTimeOffset? RetryAt = null);
 public enum VpnStage
 {
     Disconnected, Connecting, Connected, Disconnecting, Reconnecting, Error,
@@ -68,7 +69,7 @@ public static class WireContract
 {
     public const string PipeName = "L0reVpn.Broker";
     public const string InterfaceName = "l0revpn";
-    private const int MaxFrame = 8192;
+    private const int MaxFrame = 65536;
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
@@ -105,8 +106,9 @@ public static class WireContract
 
     /// <param name="excludeServer">Route everything except the server through the tunnel. Needed when the
     /// server has no pinned host route outside the tunnel; it also turns off the AmneziaWG kill-switch.</param>
+    /// <param name="exclusions">Validated prefixes that bypass the tunnel (split tunnelling).</param>
     public static string Config(ClientLease lease, string privateKey, bool useLiteralSslipAddress = false, int? mtu = null,
-        bool excludeServer = true)
+        bool excludeServer = true, IReadOnlyList<(IPAddress Network, int Length)>? exclusions = null)
     {
         ValidateExpiry(lease.LeaseExpiresAt);
         if (!ValidKey(privateKey) || !ValidKey(lease.ServerPublicKey) || !ValidEndpoint(lease.Endpoint) ||
@@ -128,7 +130,8 @@ public static class WireContract
             [Peer]
             PublicKey = {lease.ServerPublicKey}
             Endpoint = {endpoint}
-            AllowedIPs = {(excludeServer ? AllowedIpsExcluding(endpoint) : "0.0.0.0/0, ::/0")}
+            AllowedIPs = {(excludeServer || exclusions is { Count: > 0 }
+                ? SplitTunnel.AllowedIps(excludeServer ? EndpointAddress(endpoint) : null, exclusions ?? []) : "0.0.0.0/0, ::/0")}
             PersistentKeepalive = 25
 
             """;
@@ -139,25 +142,8 @@ public static class WireContract
     /// adapter, so with AllowedIPs = 0.0.0.0/0 the encrypted packets to the server are routed
     /// back into the tunnel itself and never leave the PC. Route everything except the server.
     /// </summary>
-    internal static string AllowedIpsExcluding(string endpoint)
-    {
-        var colon = endpoint.LastIndexOf(':');
-        if (colon <= 0 || !IPAddress.TryParse(endpoint[..colon], out var server) ||
-            server.AddressFamily != AddressFamily.InterNetwork)
-            return "0.0.0.0/0, ::/0";
-        var bits = BinaryPrimitives.ReadUInt32BigEndian(server.GetAddressBytes());
-        var prefixes = new List<string>(33);
-        for (var length = 1; length <= 32; length++)
-        {
-            var flipped = bits ^ (1u << (32 - length));
-            var network = length == 32 ? flipped : flipped & ~(uint.MaxValue >> length);
-            var bytes = new byte[4];
-            BinaryPrimitives.WriteUInt32BigEndian(bytes, network);
-            prefixes.Add($"{new IPAddress(bytes)}/{length}");
-        }
-        prefixes.Add("::/0");
-        return string.Join(", ", prefixes);
-    }
+    internal static string AllowedIpsExcluding(string endpoint) =>
+        SplitTunnel.AllowedIps(EndpointAddress(endpoint), []);
 
     /// <summary>The IPv4 address of the server in a literal endpoint, or null for host names and IPv6.</summary>
     public static IPAddress? EndpointAddress(string endpoint)

@@ -38,7 +38,20 @@ internal data class VpnState(
     val stage: Stage = Stage.AuthenticationRequired,
     val connectedAt: Instant? = null,
     val error: String? = null,
+    /** When the next automatic reconnect attempt runs; null when none is pending. */
+    val retryAt: Instant? = null,
+    val autoReconnect: Boolean = true,
+    /** Number of apps that bypass the VPN (split tunnelling). */
+    val excludedApps: Int = 0,
+    val reportBusy: Boolean = false,
+    val reportStatus: String? = null,
 )
+
+/** A launchable app the user can route past the VPN. */
+internal data class InstalledApp(val packageName: String, val label: String)
+
+/** Back-off between automatic reconnect attempts: 10, 20, 40, 80 and then every 120 seconds. */
+internal fun retryDelaySeconds(attempt: Int): Long = minOf(120L, 10L shl (attempt - 1).coerceIn(0, 4))
 
 internal data class Lease(val server: String, val device: String, val endpoint: String, val serverKey: String,
                           val expiry: Instant, val addresses: String, val dns: String, val routes: String, val keepalive: Int,

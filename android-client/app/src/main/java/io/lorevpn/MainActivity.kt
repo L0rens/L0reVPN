@@ -38,6 +38,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +47,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -69,8 +71,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val controller get() = (application as VpnApp).controller
@@ -130,7 +134,7 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
         }
     }
     UpdatePrompt()
-    BackHandler(enabled = screen == "author") { screen = "settings" }
+    BackHandler(enabled = screen in listOf("author", "split", "report")) { screen = "settings" }
     if (legal != null) AlertDialog(
         onDismissRequest = { legal = null },
         title = { Text(legal.orEmpty()) },
@@ -175,6 +179,23 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
                     Text("Настройки", style = MaterialTheme.typography.headlineMedium)
                     Text(state.login, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Автопереподключение")
+                            Text("Восстанавливать VPN после обрыва и смены сети",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(checked = state.autoReconnect, onCheckedChange = { controller.setAutoReconnect(it) })
+                    }
+                }
+                item {
+                    OutlinedButton(onClick = { screen = "split" }) {
+                        Text(if (state.excludedApps == 0) "Раздельный туннель" else "Раздельный туннель · ${state.excludedApps}")
+                    }
+                }
+                item { OutlinedButton(onClick = { controller.clearReportStatus(); screen = "report" }) { Text("Сообщить о проблеме") } }
                 item { OutlinedButton(onClick = { controller.devices(); screen = "devices" }) { Text("Устройства") } }
                 item { OutlinedButton(onClick = notifications) { Text("Уведомления") } }
                 item { TextButton(onClick = { screen = "author" }) { Text("От автора") } }
@@ -183,6 +204,8 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
                 }
                 item { OutlinedButton(onClick = { controller.logout() }) { Text("Выйти") } }
             }
+            screen == "split" -> SplitTunnelScreen(content, state, controller) { screen = "settings" }
+            screen == "report" -> ReportScreen(content, state, controller) { screen = "settings" }
             screen == "author" -> {
                 val resources = LocalContext.current.resources
                 val paragraphs = androidx.compose.runtime.remember(resources) {
@@ -326,7 +349,10 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
                             else -> "VIP ожидает активации"
                         }, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (connected) state.connectedAt?.let { Text("С " + it.toString().substring(11, 16) + " UTC") }
+                        state.retryAt?.let { RetryCountdown(it) }
                     }
+                    if (state.retryAt != null && !connected) OutlinedButton(onClick = { controller.disconnect() },
+                        modifier = Modifier.fillMaxWidth()) { Text("Остановить автоповтор") }
                     if (state.vip == "active") Button(
                         onClick = { if (connected) controller.disconnect() else connect() },
                         enabled = !inProgress && (connected || state.nodes.any { it.id == state.selected && it.status == "online" }),
@@ -417,4 +443,78 @@ private fun UpdatePrompt() {
             TextButton(enabled = !busy, onClick = { postponed = pending.version }) { Text("Позже") }
         },
     )
+}
+
+@Composable
+private fun RetryCountdown(at: java.time.Instant) {
+    var now by remember { mutableStateOf(java.time.Instant.now()) }
+    LaunchedEffect(at) {
+        while (true) {
+            now = java.time.Instant.now()
+            delay(1_000)
+        }
+    }
+    val left = java.time.Duration.between(now, at).seconds
+    Text(if (left > 0) "Автоповтор через $left с" else "Автоповтор…", color = MaterialTheme.colorScheme.primary)
+}
+
+@Composable
+private fun SplitTunnelScreen(modifier: Modifier, state: VpnState, controller: VpnController, back: () -> Unit) {
+    var apps by remember { mutableStateOf<List<InstalledApp>?>(null) }
+    var excluded by remember { mutableStateOf(controller.excludedApps()) }
+    var filter by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(Unit) { apps = withContext(Dispatchers.IO) { controller.launchableApps() } }
+    val shown = apps.orEmpty().filter { filter.isBlank() || it.label.contains(filter, ignoreCase = true) }
+        .sortedByDescending { it.packageName in excluded }
+    LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { TextButton(onClick = back) { Text("← Настройки") } }
+        item {
+            Text("Раздельный туннель", style = MaterialTheme.typography.headlineMedium)
+            Text("Отмеченные приложения работают напрямую, мимо VPN. Остальные — через VPN.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (state.stage == Stage.Connected) item {
+            OutlinedButton(onClick = { controller.reconnect() }, modifier = Modifier.fillMaxWidth()) {
+                Text("Применить сейчас (переподключить)")
+            }
+        }
+        item { Input(filter, { filter = it }, "Поиск приложения", KeyboardType.Text) }
+        if (apps == null) item { CircularProgressIndicator() }
+        items(shown, key = InstalledApp::packageName) { app ->
+            val checked = app.packageName in excluded
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = checked, onCheckedChange = { value ->
+                    controller.setExcluded(app.packageName, value)
+                    excluded = controller.excludedApps()
+                })
+                Column(Modifier.weight(1f)) {
+                    Text(app.label)
+                    Text(app.packageName, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportScreen(modifier: Modifier, state: VpnState, controller: VpnController, back: () -> Unit) {
+    var comment by rememberSaveable { mutableStateOf("") }
+    LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { TextButton(onClick = back) { Text("← Настройки") } }
+        item {
+            Text("Сообщить о проблеме", style = MaterialTheme.typography.headlineMedium)
+            Text("Отчёт уйдёт администратору в Telegram: состояние VPN, версия приложения, серверы и последние " +
+                "ошибки. Пароли, ключи и список приложений не отправляются.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        item {
+            OutlinedTextField(comment, { if (it.length <= 1000) comment = it }, Modifier.fillMaxWidth().height(140.dp),
+                label = { Text("Что случилось?") })
+        }
+        item {
+            Button(onClick = { controller.sendReport(comment) }, enabled = !state.reportBusy,
+                modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Отправить") }
+        }
+        state.reportStatus?.let { status -> item { Text(status) } }
+    }
 }

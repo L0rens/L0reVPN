@@ -176,12 +176,51 @@ public sealed class ClientTests
         Assert.Contains(normal.Requests, r => r.Path.EndsWith("/disconnect"));
     }
 
+    [Fact]
+    public async Task AutoReconnectRetriesWithBackOffUntilTheUserStops()
+    {
+        var tunnel = new MockBroker { FailUps = 1 };
+        var server = new MockApi();
+        var client = new VpnController(new TestSecrets(), tunnel, new HttpClient(server))
+        {
+            Exclusions = _ => Task.FromResult(new[] { "10.0.0.0/8" }),
+        };
+        await client.LoginAsync("https://api.vpn.test", "member", "test", default);
+        await client.ConnectAsync(ServerId, default);
+        Assert.Equal(VpnStage.Error, client.Current.Stage);
+        Assert.NotNull(client.Current.RetryAt);
+        await client.TickAsync(default);
+        Assert.Single(tunnel.Requests, r => r.Action == "up");
+        await client.WakeAsync(default);
+        Assert.Equal(VpnStage.Connected, client.Current.Stage);
+        Assert.Null(client.Current.RetryAt);
+        Assert.Equal(new[] { "10.0.0.0/8" }, tunnel.Requests.Last(r => r.Action == "up").Exclusions);
+
+        tunnel.FailUps = 5;
+        server.FailHeartbeatOnce = true;
+        server.FailHeartbeatTwice = true;
+        await client.TickAsync(default);
+        Assert.NotEqual(VpnStage.Connected, client.Current.Stage);
+        Assert.NotNull(client.Current.RetryAt);
+        await client.DisconnectAsync(default);
+        Assert.Null(client.Current.RetryAt);
+        var ups = tunnel.Requests.Count(r => r.Action == "up");
+        await client.WakeAsync(default);
+        Assert.Equal(ups, tunnel.Requests.Count(r => r.Action == "up"));
+    }
+
     private sealed class MockBroker : ILocalBroker
     {
         public List<BrokerRequest> Requests { get; } = [];
+        public int FailUps;
         public Task SendAsync(BrokerRequest request, CancellationToken ct)
         {
             Requests.Add(request);
+            if (request.Action == "up" && FailUps > 0)
+            {
+                FailUps--;
+                throw new IOException("broker_windows_no_handshake");
+            }
             if (request.Lease?.ServerId == Alternative) throw new IOException("broker_no_handshake");
             return Task.CompletedTask;
         }
@@ -198,7 +237,7 @@ public sealed class ClientTests
     {
         public string wireKey = Lease().ServerPublicKey;
         public string Endpoint = "lt.vpn.test:51820";
-        public bool FailHeartbeatOnce, DenyValidation, AlternativeListed;
+        public bool FailHeartbeatOnce, FailHeartbeatTwice, DenyValidation, AlternativeListed;
         private int sessions;
         public string Status = "active";
         public List<(string Path, bool Authorized)> Requests { get; } = [];
@@ -208,7 +247,8 @@ public sealed class ClientTests
             Requests.Add((path, request.Headers.Authorization?.Parameter == "access"));
             if (path.EndsWith("/heartbeat") && FailHeartbeatOnce)
             {
-                FailHeartbeatOnce = false;
+                if (FailHeartbeatTwice) FailHeartbeatTwice = false;
+                else FailHeartbeatOnce = false;
                 throw new HttpRequestException();
             }
             if (path.EndsWith("/validate") && DenyValidation)

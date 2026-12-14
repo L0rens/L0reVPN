@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,7 +70,8 @@ func TestRoutesDNSAndCleanup(t *testing.T) {
 				return "", nil
 			}}
 			ctx := context.Background()
-			if err := n.up(ctx, spec, key); err != nil {
+			if err := n.up(ctx, spec, key, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"),
+				netip.MustParsePrefix("2001:db8::/32")}); err != nil {
 				t.Fatal(err)
 			}
 			config, marker := n.paths()
@@ -90,9 +92,12 @@ func TestRoutesDNSAndCleanup(t *testing.T) {
 				}
 			}
 			expected := []string{"resolvectl dns l0revpn 10.1.0.1", "resolvectl domain l0revpn ~.",
+				"ip -4 rule add to 10.0.0.0/8 lookup main pref 5210", "ip -6 rule add to 2001:db8::/32 lookup main pref 5210",
+				"ip -4 rule show pref 5210",
 				"resolvectl revert l0revpn", "wg-quick down " + config}
 			if mode == "networkmanager" {
 				expected = []string{"nmcli connection import --temporary type wireguard file " + config,
+					"ip -4 rule add to 10.0.0.0/8 lookup main pref 5210",
 					"nmcli connection up id l0revpn", "nmcli connection delete id l0revpn"}
 			}
 			for _, command := range expected {
@@ -153,4 +158,38 @@ func TestIPCAndExpiredLease(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 	}
 	t.Fatal("VPN outlived its lease")
+}
+
+func TestExclusionsMustBeCanonicalAndNarrow(t *testing.T) {
+	if got, err := validExclusions([]string{"10.0.0.0/8", "203.0.113.9/32", "2001:db8::/32"}); err != nil || len(got) != 3 {
+		t.Fatal(err, got)
+	}
+	for _, bad := range []string{"10.1.0.0/8", "0.0.0.0/0", "1.0.0.0/7", "::/0", "10.0.0.0/8; reboot", "127.0.0.1/32", "fe80::1%eth0/128"} {
+		if _, err := validExclusions([]string{bad}); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if _, err := validExclusions(make([]string, maxExclusions+1)); err == nil {
+		t.Error("accepted too many exclusions")
+	}
+}
+
+func TestDownRemovesEveryBypassRule(t *testing.T) {
+	var deleted int
+	n := network{runtime: t.TempDir(), mode: "resolved", run: func(_ context.Context, name string, args ...string) (string, error) {
+		command := name + " " + strings.Join(args, " ")
+		switch command {
+		case "ip -4 rule show pref 5210":
+			return "5210:\tfrom all to 10.0.0.0/8 lookup main\n5210:\tfrom all to 1.2.3.4 lookup main", nil
+		case "ip -4 rule del pref 5210":
+			deleted++
+		}
+		return "", nil
+	}}
+	if err := n.down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 2 {
+		t.Fatalf("deleted %d rules", deleted)
+	}
 }

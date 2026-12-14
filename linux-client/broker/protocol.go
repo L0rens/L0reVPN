@@ -16,7 +16,13 @@ import (
 	"time"
 )
 
-const maxFrame = 8192
+const maxFrame = 65536
+
+// Split tunnelling: prefixes that bypass the tunnel. The app resolves domains; only prefixes reach root.
+const (
+	maxExclusions = 512
+	exclusionPref = "5210"
+)
 
 var hostPattern = regexp.MustCompile("^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
 
@@ -63,6 +69,7 @@ type request struct {
 	Lease      *lease    `json:"lease"`
 	PrivateKey string    `json:"private_key"`
 	ExpiresAt  time.Time `json:"expires_at"`
+	Exclusions []string  `json:"exclusions"`
 }
 
 type response struct {
@@ -132,6 +139,26 @@ func validateTunnel(spec *lease, key string, now time.Time) error {
 		return errors.New("invalid DNS address")
 	}
 	return nil
+}
+
+// validExclusions accepts only canonical prefixes, never a huge share of the address space.
+func validExclusions(values []string) ([]netip.Prefix, error) {
+	if len(values) > maxExclusions {
+		return nil, errors.New("too many exclusions")
+	}
+	prefixes := make([]netip.Prefix, 0, len(values))
+	for _, value := range values {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil || prefix.Masked() != prefix || prefix.String() != value || prefix.Addr().Zone() != "" ||
+			prefix.Addr().Is4In6() || prefix.Addr().IsLoopback() || prefix.Addr().IsUnspecified() && prefix.Bits() < 32 {
+			return nil, errors.New("invalid exclusion")
+		}
+		if prefix.Addr().Is4() && prefix.Bits() < 8 || prefix.Addr().Is6() && prefix.Bits() < 16 {
+			return nil, errors.New("exclusion too wide")
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
 }
 
 func renderConfig(spec *lease, key string, includeDNS bool) string {

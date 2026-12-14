@@ -156,3 +156,62 @@ class TelegramBot(unittest.TestCase):
 
         with httpx.Client(base_url="https://api.telegram.org/bot1:sample/", transport=httpx.MockTransport(respond)) as client:
             self.assertEqual(TelegramApi(client).updates(27), [])
+
+    def test_problem_reports_reach_admin_once(self):
+        class Outbox:
+            def __init__(self):
+                self.messages = []
+                self.documents = []
+
+            def send(self, chat_id, text):
+                self.messages.append((chat_id, text))
+
+            def send_document(self, chat_id, name, content):
+                self.documents.append((chat_id, name, content))
+
+        user = self.api.post("/auth/login", headers={"X-VPN-Client-IP": str(uuid4())},
+                             json={"login": "vip@vpn.test", "password": "dev-only-vpn-password"}).json()
+        headers = {"Authorization": f"Bearer {user['access_token']}"}
+        for report in self.admin.call("GET", "/reports", params={"pending": "true", "limit": 50}):
+            self.admin.call("POST", f"/reports/{report['id']}/delivered")
+        short = self.api.post("/reports", headers=headers, json={
+            "platform": "android", "app_version": "0.1.9", "comment": "Не подключается",
+            "details": "stage=Error",
+        })
+        self.assertEqual(short.status_code, 201, short.text)
+        long = self.api.post("/reports", headers=headers, json={
+            "platform": "linux", "details": "строка журнала\n" * 600,
+        })
+        self.assertEqual(long.status_code, 201, long.text)
+        outbox = Outbox()
+        self.commands.deliver_reports(outbox)
+        self.assertEqual(len(outbox.messages), 2)
+        first = outbox.messages[0][1]
+        self.assertEqual(outbox.messages[0][0], 31)
+        self.assertIn("vip@vpn.test", first)
+        self.assertIn("Android 0.1.9", first)
+        self.assertIn("Не подключается", first)
+        self.assertIn("stage=Error", first)
+        self.assertIn("Подробности в файле", outbox.messages[1][1])
+        self.assertEqual(len(outbox.documents), 1)
+        self.assertIn("строка журнала".encode(), outbox.documents[0][2])
+        again = Outbox()
+        self.commands.deliver_reports(again)
+        self.assertEqual(again.messages, [])
+
+    def test_undelivered_report_is_retried(self):
+        class Offline:
+            def send(self, chat_id, text):
+                raise httpx.ConnectError("offline")
+
+        user = self.api.post("/auth/login", headers={"X-VPN-Client-IP": str(uuid4())},
+                             json={"login": "expired@vpn.test", "password": "dev-only-vpn-password"}).json()
+        created = self.api.post("/reports", headers={"Authorization": f"Bearer {user['access_token']}"},
+                                json={"platform": "windows", "details": "retry me"})
+        self.assertEqual(created.status_code, 201, created.text)
+        self.commands.deliver_reports(Offline())
+        pending = self.admin.call("GET", "/reports", params={"pending": "true", "limit": 50})
+        self.assertIn(created.json()["id"], [report["id"] for report in pending])
+        for report in pending:
+            self.admin.call("POST", f"/reports/{report['id']}/delivered")
+

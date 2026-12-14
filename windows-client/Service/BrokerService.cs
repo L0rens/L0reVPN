@@ -91,7 +91,8 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
                 switch (request.Action)
                 {
                     case "up" when request.Lease is not null && request.PrivateKey is not null:
-                        await CreateTunnelAsync(request.Lease, request.PrivateKey, requestTimeout.Token);
+                        await CreateTunnelAsync(request.Lease, request.PrivateKey,
+                            SplitTunnel.Validate(request.Exclusions), requestTimeout.Token);
                         break;
                     case "renew" when request.ExpiresAt is { } expiry && installed:
                         WireContract.ValidateExpiry(expiry);
@@ -115,6 +116,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
                     _ when problem.Message.StartsWith("amneziawg_stopped_", StringComparison.Ordinal) => problem.Message,
                     "wireguard_handshake_timeout" => "broker_windows_no_handshake",
                     "invalid_lease" => "broker_invalid_lease",
+                    "invalid_exclusions" => "broker_invalid_exclusions",
                     _ => "broker_failure",
                 };
                 logger.LogWarning("Local VPN operation failed with code {Code}", code);
@@ -146,17 +148,19 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
     private string ConfigPath => Path.Combine(stateDirectory, WireContract.InterfaceName + ".conf.dpapi");
     private string AmneziaConfigPath => Path.Combine(stateDirectory, WireContract.InterfaceName + ".awg.dpapi");
 
-    private async Task CreateTunnelAsync(ClientLease lease, string key, CancellationToken ct)
+    private async Task CreateTunnelAsync(ClientLease lease, string key,
+        IReadOnlyList<(IPAddress Network, int Length)> exclusions, CancellationToken ct)
     {
         // Leave room for AWG encapsulation on links where large TLS records stall.
         var mtu = lease.Amnezia is null ? 1376 : 1280;
-        var config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: mtu);
+        var config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: mtu, exclusions: exclusions);
         await RemoveTunnelAsync(ct);
         expiresAt = lease.LeaseExpiresAt;
         // Kill-switch: with a host route to the server outside the tunnel, the tunnel can take 0.0.0.0/0 and
         // the AmneziaWG service blocks everything that does not go through it. Without the pinned route the
         // encrypted packets would loop back into the tunnel, so fall back to routing around the server.
-        if (lease.Amnezia is not null && await PinServerRouteAsync(lease, ct))
+        // Split tunnelling needs traffic outside the tunnel, so it runs without the kill-switch.
+        if (lease.Amnezia is not null && exclusions.Count == 0 && await PinServerRouteAsync(lease, ct))
             config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: mtu, excludeServer: false);
         if (lease.Amnezia is not null)
         {

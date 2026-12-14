@@ -15,6 +15,9 @@ import httpx
 LOG = logging.getLogger(__name__)
 ADMIN_ROOT = "/admin"
 OFFSET_MAX_AGE = timedelta(days=6).total_seconds()
+REPORT_INTERVAL = 20
+TEXT_LIMIT = 4000
+PLATFORMS = {"windows": "Windows", "linux": "Linux", "android": "Android"}
 MEMBER_START = "Привет! Аккаунт L0reVPN выдаёт администратор. В приложении войди с логином и паролем, которые он тебе передаст."
 HELP = """Управление L0reVPN
 
@@ -29,7 +32,9 @@ HELP = """Управление L0reVPN
 /servers — состояние VPN-узлов
 /checkserver название или IP — проверить VPN-узел сейчас
 /delserver название или IP — запросить удаление узла из каталога
-/whoami — показать свой Telegram ID"""
+/whoami — показать свой Telegram ID
+
+Отчёты о проблемах из приложений приходят сюда автоматически."""
 ERRORS = {
     "login_in_use": "Этот логин уже занят. Для смены пароля используй /password.",
     "user_deleted": "Аккаунт удалён.",
@@ -190,6 +195,58 @@ class BotCommands:
             return user_id, "API не выполнил запрос. Проверь состояние аккаунта перед повтором."
         except (httpx.HTTPError, KeyError, TypeError, ValueError):
             return user_id, "Связь с API прервалась. Проверь состояние аккаунта перед повтором."
+
+    def report_recipients(self):
+        return [self.node_owner] if self.node_owner else sorted(self.allowed_ids)
+
+    def report_message(self, report):
+        created = datetime.fromisoformat(report["created_at"]).astimezone(self.tz)
+        platform = PLATFORMS.get(report["platform"], report["platform"])
+        version = f" {report['app_version']}" if report.get("app_version") else ""
+        head = (
+            f"Отчёт о проблеме\n"
+            f"Аккаунт: {report['login'][:100]}\n"
+            f"Приложение: {platform}{version}\n"
+            f"Время: {created:%d.%m.%Y %H:%M} ({self.tz.key})"
+        )
+        if report.get("comment"):
+            head += f"\nКомментарий: {report['comment'][:1000]}"
+        details = report["details"]
+        full = f"{head}\n\n{details}"
+        if len(full) <= TEXT_LIMIT:
+            return full, None
+        return head + "\n\nПодробности в файле.", details.encode("utf-8")
+
+    def deliver_reports(self, telegram):
+        """Forward pending app reports. A report is marked delivered once one administrator got it."""
+        try:
+            reports = self.admin.call("GET", "/reports", params={"pending": "true", "limit": 10}) or []
+        except (AdminError, httpx.HTTPError, KeyError, TypeError, ValueError):
+            LOG.warning("Could not load problem reports")
+            return
+        for report in reports:
+            try:
+                text, attachment = self.report_message(report)
+            except (KeyError, TypeError, ValueError):
+                LOG.warning("Skipping a malformed problem report")
+                continue
+            delivered = False
+            for chat_id in self.report_recipients():
+                try:
+                    telegram.send(chat_id, text)
+                    if attachment is not None:
+                        created = report["created_at"][:10]
+                        telegram.send_document(chat_id, f"report-{report['login'][:40]}-{created}.txt", attachment)
+                    delivered = True
+                except (httpx.HTTPError, ValueError, KeyError):
+                    LOG.warning("A problem report could not be delivered to an administrator")
+            if not delivered:
+                return
+            try:
+                self.admin.call("POST", f"/reports/{report['id']}/delivered")
+            except (AdminError, httpx.HTTPError, KeyError, TypeError, ValueError):
+                LOG.warning("Could not mark a problem report as delivered")
+                return
 
     def dispatch(self, command, args, user_id):
         if command in ("/start", "/help"):
@@ -360,6 +417,13 @@ class TelegramApi:
     def send(self, chat_id, message):
         self.call("sendMessage", {"chat_id": chat_id, "text": message})
 
+    def send_document(self, chat_id, filename, content):
+        response = self.client.post("sendDocument", data={"chat_id": str(chat_id)},
+                                    files={"document": (filename, content, "text/plain")})
+        response.raise_for_status()
+        if not response.json().get("ok"):
+            raise ValueError("telegram_error")
+
     def delete(self, chat_id, message_id):
         if self.call("deleteMessage", {"chat_id": chat_id, "message_id": message_id}) is not True:
             raise ValueError("telegram_delete_failed")
@@ -378,7 +442,11 @@ def run(telegram, commands, offset_path):
         offset = int(offset_path.read_text(encoding="ascii"))
         last_update = offset_path.stat().st_mtime
     LOG.info("Telegram bot started")
+    next_reports = 0.0
     while True:
+        if time.monotonic() >= next_reports:
+            next_reports = time.monotonic() + REPORT_INTERVAL
+            commands.deliver_reports(telegram)
         if commands.enrollment:
             commands.enrollment.expire()
         # Telegram may choose a new update ID sequence after a week without updates.
