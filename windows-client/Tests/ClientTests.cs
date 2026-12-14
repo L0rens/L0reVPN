@@ -17,6 +17,21 @@ public sealed class ClientTests
             DateTimeOffset.UtcNow.AddSeconds(90));
 
     [Fact]
+    public void KillSwitchRoutesEverythingOnlyWhenTheServerRouteIsPinned()
+    {
+        var key = WireContract.GenerateKey();
+        var lease = Lease("203-0-113-7.sslip.io:51820");
+        var pinned = WireContract.Config(lease, key, useLiteralSslipAddress: true, excludeServer: false);
+        Assert.Contains("AllowedIPs = 0.0.0.0/0, ::/0", pinned);
+        Assert.Contains("DNS = 1.1.1.1, 1.0.0.1", pinned);
+        var routedAround = WireContract.Config(lease, key, useLiteralSslipAddress: true);
+        Assert.DoesNotContain("0.0.0.0/0", routedAround);
+        Assert.Contains("203.0.113.6/32", routedAround);
+        Assert.Equal(IPAddress.Parse("203.0.113.7"), WireContract.EndpointAddress("203-0-113-7.sslip.io:51820"));
+        Assert.Null(WireContract.EndpointAddress("lt.vpn.test:51820"));
+    }
+
+    [Fact]
     public void ValidatesAddressAndLeaseForThePrivilegedBroker()
     {
         Assert.Null(VpnApi.ParseOrigin("http://api.vpn.test"));

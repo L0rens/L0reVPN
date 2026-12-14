@@ -49,6 +49,18 @@ public sealed class DesktopViewTests
     }
 
     [AvaloniaFact]
+    public void OffersAThemeSwitchInTheTitleBar()
+    {
+        using var http = new HttpClient();
+        var window = new MainWindow(new VpnController(new MemorySecrets(), new NoBroker(), http));
+        var names = window.GetLogicalDescendants().OfType<Button>().Select(AutomationProperties.GetName).ToList();
+        Assert.Contains(names, name => name is "Светлая тема" or "Тёмная тема");
+        Assert.Equal("Германия", Countries.Name("Germany"));
+        Assert.Equal("DE", Countries.Code("Germany"));
+        Assert.Equal("АТ", Countries.Code("Атлантида"));
+    }
+
+    [AvaloniaFact]
     public void AuthorPageLoadsBundledNoteAndOffersReturnToSettings()
     {
         using var http = new HttpClient();

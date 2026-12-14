@@ -45,6 +45,9 @@ private val ipv4Address = Regex("""(?:\d{1,3}\.){3}\d{1,3}""")
 private val ipv6Address = Regex("""[0-9a-fA-F:.]{2,45}""")
 private val replyTime = Regex("""\btime[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms""")
 
+/** Resolvers used inside the tunnel on every platform (same as the Windows client). */
+internal const val TUNNEL_DNS = "1.1.1.1, 1.0.0.1"
+
 class VpnApp : Application() {
     internal val controller by lazy { VpnController(this) }
 }
@@ -324,7 +327,9 @@ internal class VpnController(private val app: Application) {
         active = lease
         emitEvent(lease, "connect_started")
         val config = Config.Builder()
-            .setInterface(Interface.Builder().setKeyPair(pair).parseAddresses(lease.addresses).parseDnsServers(lease.dns).apply {
+            .setInterface(Interface.Builder().setKeyPair(pair).parseAddresses(lease.addresses)
+                // Cloudflare through the tunnel: the node's own resolver (lease.dns) does not answer on some nodes.
+                .parseDnsServers(TUNNEL_DNS).apply {
                 lease.amnezia?.let { profile ->
                     setJunkPacketCount(profile.getInt("jc"))
                     setJunkPacketMinSize(profile.getInt("jmin"))

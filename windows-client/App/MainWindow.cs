@@ -6,23 +6,18 @@ using Avalonia.Layout;
 using Avalonia.Automation;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using LoreVpn.Core;
 using Ellipse = Avalonia.Controls.Shapes.Ellipse;
+using Rectangle = Avalonia.Controls.Shapes.Rectangle;
 
 namespace LoreVpn.App;
 
 internal sealed class MainWindow : Window
 {
-    private static readonly IBrush BackgroundColor = Brush.Parse("#13111B");
-    private static readonly IBrush PanelColor = Brush.Parse("#1D1929");
-    private static readonly IBrush PanelStroke = Brush.Parse("#342B45");
-    private static readonly IBrush TextColor = Brush.Parse("#F6F0FC");
-    private static readonly IBrush Muted = Brush.Parse("#BEB1CD");
-    private static readonly IBrush Lavender = Brush.Parse("#D9C5FF");
-    private static readonly IBrush Mint = Brush.Parse("#B5E5C5");
-    private static readonly IBrush Warning = Brush.Parse("#F3C3A8");
-    private static readonly IBrush ErrorColor = Brush.Parse("#FFD0DE");
+    /// <summary>Palette of the current colour scheme; every view is rebuilt from it on each draw.</summary>
+    private static Palette P = Palette.Dark;
     private static readonly Lazy<Bitmap> Tai = new(() =>
     {
         using var stream = typeof(MainWindow).Assembly.GetManifestResourceStream("L0reVPN.Tai.webp")
@@ -30,27 +25,30 @@ internal sealed class MainWindow : Window
         return new Bitmap(stream);
     });
     private static readonly FontFamily Mono = new("avares://LoreVpn/Fonts#JetBrains Mono");
-    private static readonly IBrush ActiveInk = Brush.Parse("#151023");
-    private static readonly IBrush HoverSurface = Brush.Parse("#302741");
-    private static readonly IBrush ActiveBorder = Brush.Parse("#7862A3");
-    private static readonly IBrush MeterSurface = Brush.Parse("#1A1526");
+    private static readonly string AppVersion =
+        typeof(MainWindow).Assembly.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "";
 
     private readonly VpnController controller;
     private readonly WindowNotificationManager notices;
     private VpnStage lastNotice;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(25) };
-    private readonly ContentControl body = new() { Margin = new Thickness(12, 9, 12, 12) };
+    private readonly ContentControl body = new() { Margin = new Thickness(12, 10, 12, 12) };
     private readonly DispatcherTimer countdown = new() { Interval = TimeSpan.FromSeconds(30) };
-    private readonly Button settingsButton;
+    private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly Grid frame = new() { RowDefinitions = new("44,*") };
+    private readonly Border shell = new() { BorderThickness = new Thickness(1) };
+    private Button settingsButton = new();
     private ScrollViewer? serverScroll;
     private TextBlock? remainingText;
     private TextBlock? expiryText;
+    private TextBlock? sessionText;
     private Border? subscriptionFill;
     private Grid? subscriptionTrack;
     private readonly CancellationTokenSource lifetime = new();
     private ClientView view = new();
     private Guid? selected;
     private string screen = "home";
+    private string theme = ThemeChoice.DarkMode;
     private string address;
     private string login = "";
     private bool busy;
@@ -67,22 +65,12 @@ internal sealed class MainWindow : Window
         Height = MinHeight = MaxHeight = 400;
         CanResize = false;
         SystemDecorations = SystemDecorations.None;
-        Background = BackgroundColor;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        settingsButton = HeaderButton(GearPath, "Настройки", () =>
-        {
-            screen = screen == "settings" ? "home" : "settings";
-            Draw();
-            return Task.CompletedTask;
-        });
-        var frame = new Grid { RowDefinitions = new("43,*") };
-        frame.Children.Add(TopBar());
         Grid.SetRow(body, 1);
+        frame.Children.Add(new Border());
         frame.Children.Add(body);
-        Content = new Border
-        {
-            Background = BackgroundColor, BorderBrush = PanelStroke, BorderThickness = new Thickness(1), Child = frame,
-        };
+        shell.Child = frame;
+        Content = shell;
         notices = new WindowNotificationManager(this) { MaxItems = 2 };
         Closing += async (_, args) =>
         {
@@ -91,6 +79,7 @@ internal sealed class MainWindow : Window
             await HideToTrayAsync();
         };
         countdown.Tick += (_, _) => UpdateSubscription();
+        clock.Tick += (_, _) => UpdateSession();
         controller.Changed += update => Dispatcher.UIThread.Post(() =>
         {
             view = update;
@@ -111,6 +100,12 @@ internal sealed class MainWindow : Window
             if (timer.IsEnabled) return;
             timer.Start();
             countdown.Start();
+            clock.Start();
+            if (Application.Current?.PlatformSettings is { } platform)
+                platform.ColorValuesChanged += (_, _) => Dispatcher.UIThread.Post(() =>
+                {
+                    if (theme == ThemeChoice.SystemMode) ApplyTheme(theme);
+                });
             await DoAsync(async () =>
             {
                 await controller.RestoreAsync(address, lifetime.Token);
@@ -120,7 +115,7 @@ internal sealed class MainWindow : Window
                     await controller.ConnectAsync(node, lifetime.Token);
             });
         };
-        Draw();
+        ApplyTheme(ThemeChoice.Load());
     }
 
     public event Action? TrayMenuChanged;
@@ -131,6 +126,23 @@ internal sealed class MainWindow : Window
     private bool IsConnecting => view.Stage is VpnStage.Connecting or VpnStage.Disconnecting or VpnStage.Reconnecting;
     private bool CanConnect => view.Subscription?.Active == true &&
         view.Nodes?.Any(node => node.Id == selected && node.Status == "online") == true;
+
+    /// <summary>Switches the colour scheme without saving it ("dark", "light" or "system").</summary>
+    private void ApplyTheme(string choice)
+    {
+        theme = choice;
+        var light = choice == ThemeChoice.LightMode || choice == ThemeChoice.SystemMode &&
+            Application.Current?.PlatformSettings?.GetColorValues().ThemeVariant == PlatformThemeVariant.Light;
+        P = light ? Palette.Day : Palette.Dark;
+        RequestedThemeVariant = P.Variant;
+        Draw();
+    }
+
+    private void ChangeTheme(string choice)
+    {
+        ThemeChoice.Save(choice);
+        ApplyTheme(choice);
+    }
 
     public async Task HideToTrayAsync()
     {
@@ -167,14 +179,15 @@ internal sealed class MainWindow : Window
 
         RestoreFromTray();
         var dialog = Dialog("Обновление L0reVPN");
-        dialog.Height = 275;
+        dialog.Height = 300;
         var body = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
         var status = Label(linux
             ? $"Доступна версия {release.Version}. Для установки система спросит пароль администратора, VPN переподключится."
-            : $"Доступна версия {release.Version}. Для установки Windows запросит права администратора.", 15, TextColor);
+            : $"Доступна версия {release.Version}. Для установки Windows запросит права администратора.", 14.5, B(P.Text));
         using var download = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         dialog.Closed += (_, _) => download.Cancel();
-        var install = new Button { Content = "Скачать обновление", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var install = Button("Скачать обновление", () => Task.CompletedTask, true);
+        install.IsEnabled = true;
         install.Click += async (_, _) =>
         {
             install.IsEnabled = false;
@@ -218,7 +231,8 @@ internal sealed class MainWindow : Window
                 install.IsEnabled = true;
             }
         };
-        var later = new Button { Content = "Позже", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var later = Button("Позже", () => Task.CompletedTask);
+        later.IsEnabled = true;
         later.Click += (_, _) =>
         {
             postponedUpdate = release.Version;
@@ -282,10 +296,11 @@ internal sealed class MainWindow : Window
         var offset = serverScroll?.Offset.Y ?? 0;
         serverScroll = null;
         subscriptionTrack = null;
-        settingsButton.IsEnabled = view.Account is not null;
-        var settingsLabel = screen == "settings" ? "К подключению" : "Настройки";
-        AutomationProperties.SetName(settingsButton, settingsLabel);
-        ToolTip.SetTip(settingsButton, settingsLabel);
+        sessionText = null;
+        Background = B(P.Bg);
+        shell.Background = B(P.Bg);
+        shell.BorderBrush = B(P.Stroke);
+        frame.Children[0] = TopBar();
         body.Content = view.Account is null ? DrawAuth() : screen switch
         {
             "settings" => DrawSettings(),
@@ -297,18 +312,25 @@ internal sealed class MainWindow : Window
 
     private Control TopBar()
     {
-        var bar = new Grid { ColumnDefinitions = new("*,Auto"), Background = Brush.Parse("#1A1624") };
+        var bar = new Grid { ColumnDefinitions = new("*,Auto"), Background = B(P.Bar) };
         var drag = new Border { Background = Brushes.Transparent, Padding = new Thickness(12, 0) };
         var mark = new Border
         {
-            Width = 26, Height = 26, CornerRadius = new CornerRadius(8), Background = Lavender,
-            Child = Glyph(ShieldPath, ActiveInk, 15),
+            Width = 26, Height = 26, CornerRadius = new CornerRadius(8),
+            Background = new LinearGradientBrush
+            {
+                StartPoint = RelativePoint.TopLeft, EndPoint = RelativePoint.BottomRight,
+                GradientStops = { new GradientStop(P.Light ? Color.Parse("#8E6FE0") : Color.Parse("#E4D6FF"), 0),
+                    new GradientStop(P.Light ? Color.Parse("#6D4FC2") : Color.Parse("#B9A2F0"), 1) },
+            },
+            Child = Glyph(ShieldPath, B(P.Light ? Colors.White : Color.Parse("#151023")), 15),
         };
         var brand = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 9, VerticalAlignment = VerticalAlignment.Center,
-            Children = { mark, Tech("L0reVPN", 16, TextColor, true) },
+            Children = { mark, Tech("L0reVPN", 15, B(P.Text), true) },
         };
+        if (view.Account is not null) brand.Children.Add(StatusPill());
         drag.Child = brand;
         drag.PointerPressed += (_, args) =>
         {
@@ -318,28 +340,77 @@ internal sealed class MainWindow : Window
 
         var actions = new StackPanel
         {
-            Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 9, 0),
+            Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
         };
-        var minimize = HeaderButton(MinimizePath, "Свернуть", () =>
+        var themeName = P.Light ? "Тёмная тема" : "Светлая тема";
+        actions.Children.Add(HeaderButton(P.Light ? MoonPath : SunPath, themeName, () =>
+        {
+            ChangeTheme(P.Light ? ThemeChoice.DarkMode : ThemeChoice.LightMode);
+            return Task.CompletedTask;
+        }));
+        var inSettings = screen is "settings" or "author";
+        var settingsLabel = inSettings ? "К подключению" : "Настройки";
+        settingsButton = HeaderButton(inSettings ? HomePath : GearPath, settingsLabel, () =>
+        {
+            screen = inSettings ? "home" : "settings";
+            Draw();
+            return Task.CompletedTask;
+        });
+        settingsButton.IsEnabled = view.Account is not null;
+        if (inSettings) settingsButton.Background = B(P.AccentSoft);
+        actions.Children.Add(settingsButton);
+        actions.Children.Add(new Border { Width = 1, Height = 18, Background = B(P.Stroke), Margin = new Thickness(3, 0) });
+        actions.Children.Add(HeaderButton(MinimizePath, "Свернуть", () =>
         {
             WindowState = WindowState.Minimized;
             return Task.CompletedTask;
-        });
-        actions.Children.Add(settingsButton);
-        actions.Children.Add(minimize);
+        }));
         actions.Children.Add(HeaderButton(ClosePath, "Скрыть в трей", HideToTrayAsync));
         Grid.SetColumn(actions, 1);
         bar.Children.Add(actions);
-        return new Border { BorderBrush = PanelStroke, BorderThickness = new Thickness(0, 0, 0, 1), Child = bar };
+        return new Border { BorderBrush = B(P.Stroke), BorderThickness = new Thickness(0, 0, 0, 1), Child = bar };
+    }
+
+    private (string Text, Color Color) StageLook() => view.Stage switch
+    {
+        VpnStage.Connected => ("Защищено", P.Good),
+        VpnStage.Connecting or VpnStage.Reconnecting => ("Подключение…", P.Accent),
+        VpnStage.Disconnecting => ("Отключение…", P.Accent),
+        VpnStage.Error or VpnStage.ServerUnavailable => ("Нет связи", P.Warn),
+        _ => ("Не защищено", P.Muted),
+    };
+
+    private Control StatusPill()
+    {
+        var (text, color) = StageLook();
+        return new Border
+        {
+            Margin = new Thickness(6, 0, 0, 0), Padding = new Thickness(8, 3), CornerRadius = new CornerRadius(10),
+            Background = B(view.Stage == VpnStage.Connected ? P.GoodSoft : P.AccentSoft), VerticalAlignment = VerticalAlignment.Center,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 6,
+                Children =
+                {
+                    new Ellipse { Width = 7, Height = 7, Fill = B(color), VerticalAlignment = VerticalAlignment.Center },
+                    Label(text, 11, B(color), true),
+                },
+            },
+        };
     }
 
     private Control DrawAuth()
     {
-        var fields = new StackPanel { Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        fields.Children.Add(Label("Вход в L0reVPN", 22, TextColor, true));
+        var askOrigin = string.IsNullOrWhiteSpace(Settings.ConfiguredOrigin);
+        var fields = new StackPanel { Spacing = askOrigin ? 7 : 9, VerticalAlignment = VerticalAlignment.Center };
+        var heading = new StackPanel { Spacing = 2, Margin = new Thickness(0, 0, 0, 3) };
+        heading.Children.Add(Label("Вход в L0reVPN", 20, B(P.Text), true));
+        if (!askOrigin || view.Message is null)
+            heading.Children.Add(Label("Логин и пароль выдаёт Telegram-бот.", 12, B(P.Muted)));
+        fields.Children.Add(heading);
         if (view.Message is { } message) fields.Children.Add(Feedback(message));
-        if (string.IsNullOrWhiteSpace(Settings.ConfiguredOrigin))
+        if (askOrigin)
         {
             var origin = new TextBox { Text = address, Watermark = "https://…/api" };
             origin.TextChanged += (_, _) => address = origin.Text?.Trim() ?? "";
@@ -360,17 +431,21 @@ internal sealed class MainWindow : Window
                 Settings.SaveOrigin(originUrl.ToString());
         }), true);
         submit.IsDefault = true;
+        submit.Margin = new Thickness(0, 4, 0, 0);
         fields.Children.Add(submit);
 
-        var welcome = new Grid { RowDefinitions = new("*,Auto"), RowSpacing = 9 };
-        var spot = Portrait(216, 240);
+        var welcome = new Grid { RowDefinitions = new("*,Auto"), RowSpacing = 8 };
+        var spot = Portrait(206, 226, P.HaloIdle);
         spot.HorizontalAlignment = HorizontalAlignment.Center;
         spot.VerticalAlignment = VerticalAlignment.Center;
         welcome.Children.Add(spot);
-        var caption = Label("Войди с логином и паролем, которые выдал администратор.", 12, Muted);
+        var caption = Label("Свободный интернет для своих.", 12.5, B(P.Muted));
+        caption.HorizontalAlignment = HorizontalAlignment.Center;
+        caption.TextAlignment = TextAlignment.Center;
         Grid.SetRow(caption, 1);
         welcome.Children.Add(caption);
-        return Pair(Card(welcome, 16), Card(fields, 19));
+        var art = Hero(welcome, 16);
+        return Pair(art, Card(fields, askOrigin ? 16 : 20));
     }
 
     private Control DrawHome(double oldOffset)
@@ -396,32 +471,52 @@ internal sealed class MainWindow : Window
             VpnStage.Error => "Ошибка VPN",
             _ => active ? "VPN отключён" : "VPN недоступен",
         };
-        var statusColor = view.Stage == VpnStage.Connected ? Mint :
-            view.Stage is VpnStage.Error or VpnStage.ServerUnavailable ? Warning : TextColor;
-        var content = new Grid { RowDefinitions = new("*,Auto,Auto"), RowSpacing = 9 };
-        var connection = new Grid();
-        var portrait = Portrait(189, 199);
-        portrait.HorizontalAlignment = HorizontalAlignment.Right;
-        portrait.VerticalAlignment = VerticalAlignment.Center;
-        connection.Children.Add(portrait);
-        var summary = new StackPanel
+        var statusColor = view.Stage == VpnStage.Connected ? P.Good :
+            view.Stage is VpnStage.Error or VpnStage.ServerUnavailable ? P.Warn : P.Text;
+        var halo = view.Stage switch
         {
-            Spacing = 10, Width = 187, HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Center,
+            VpnStage.Connected => P.HaloGood,
+            VpnStage.Connecting or VpnStage.Reconnecting or VpnStage.Disconnecting => P.HaloBusy,
+            VpnStage.Error or VpnStage.ServerUnavailable => P.HaloWarn,
+            _ => P.HaloIdle,
         };
-        summary.Children.Add(StateChip(active ? "VIP АКТИВЕН" : "Подписка VIP", active ? Mint : Warning));
-        var title = Tech(heading, 20, statusColor, true);
+        var content = new Grid { RowDefinitions = new("*,Auto,Auto"), RowSpacing = 9 };
+        var connection = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 4 };
+        var portrait = Portrait(150, 164, halo);
+        portrait.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(portrait, 1);
+        connection.Children.Add(portrait);
+        var summary = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        summary.Children.Add(StateChip(active ? "VIP активен" : "Нет VIP", active ? P.Good : P.Warn,
+            active ? P.GoodSoft : P.WarnSoft));
+        var title = Label(heading, 19.5, B(statusColor), true);
         title.LineHeight = 24;
+        title.Margin = new Thickness(0, 4, 0, 0);
         summary.Children.Add(title);
         if (choice is not null)
         {
-            var name = Label(choice.Name, 12, Muted, true);
-            name.TextWrapping = TextWrapping.NoWrap;
-            name.TextTrimming = TextTrimming.CharacterEllipsis;
-            summary.Children.Add(name);
+            var place = string.IsNullOrWhiteSpace(choice.City) ? Countries.Name(choice.Country)
+                : $"{choice.City}, {Countries.Name(choice.Country)}";
+            var where = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 7,
+                Children = { CountryBadge(choice.Country, 22), Label(choice.Name, 12.5, B(P.Text), true) },
+            };
+            ((TextBlock)where.Children[1]).VerticalAlignment = VerticalAlignment.Center;
+            summary.Children.Add(where);
+            var placeText = Label(place, 11.5, B(P.Muted));
+            placeText.TextTrimming = TextTrimming.CharacterEllipsis;
+            placeText.TextWrapping = TextWrapping.NoWrap;
+            summary.Children.Add(placeText);
         }
         else if (subscription is { Active: false })
-            summary.Children.Add(Label("VIP выдаёт администратор сервиса.", 12, Muted));
+            summary.Children.Add(Label("VIP выдаёт администратор сервиса. Напиши ему в Telegram.", 12, B(P.Muted)));
+        if (view.Stage == VpnStage.Connected && view.ConnectedAt is not null)
+        {
+            sessionText = Tech("", 11.5, B(P.Good), true);
+            UpdateSession();
+            summary.Children.Add(sessionText);
+        }
         connection.Children.Add(summary);
         content.Children.Add(connection);
         if (active && subscription?.ExpiresAt is not null)
@@ -442,12 +537,15 @@ internal sealed class MainWindow : Window
                 VpnStage.Connecting or VpnStage.Reconnecting => "Подключение…",
                 _ => "Подключиться",
             };
+            var primary = view.Stage != VpnStage.Connected;
+            var ink = !CanToggle ? B(P.Light && primary ? P.Good : P.Muted) : primary ? B(P.PrimaryInk) : B(P.Text);
             var powerLabel = new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 8,
-                Children = { Glyph(PowerPath, ActiveInk, 15), Label(action, 13, ActiveInk, true) },
+                Children = { Glyph(PowerPath, primary ? ink : B(P.Warn), 15), Label(action, 13.5, ink, true) },
             };
-            var power = Button(powerLabel, ToggleConnectionAsync, true);
+            var power = Button(powerLabel, ToggleConnectionAsync, primary);
+            power.MinHeight = 42;
             AutomationProperties.SetName(power, action);
             power.IsEnabled = CanToggle;
             footer.Children.Add(power);
@@ -470,27 +568,28 @@ internal sealed class MainWindow : Window
         }
         Grid.SetRow(footer, 2);
         content.Children.Add(footer);
-        var card = Card(content, 14);
-        card.Background = new LinearGradientBrush
-        {
-            StartPoint = RelativePoint.TopLeft, EndPoint = RelativePoint.BottomRight,
-            GradientStops = { new GradientStop(Color.Parse("#2C223F"), 0), new GradientStop(Color.Parse("#1B1628"), 1) },
-        };
-        card.BorderBrush = Brush.Parse("#453855");
-        return card;
+        return Hero(content, 15);
+    }
+
+    private void UpdateSession()
+    {
+        if (sessionText is null || view.ConnectedAt is not { } since) return;
+        var elapsed = DateTimeOffset.Now - since;
+        if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
+        sessionText.Text = $"В сети {(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
     }
 
     private Control SubscriptionWidget()
     {
-        remainingText = Tech("", 11.5, Lavender, true);
-        expiryText = Tech("", 9.5, Muted);
+        remainingText = Tech("", 11.5, B(P.Accent), true);
+        expiryText = Tech("", 9.5, B(P.Muted));
         expiryText.VerticalAlignment = VerticalAlignment.Center;
         subscriptionTrack = new Grid { ClipToBounds = true };
         subscriptionFill = new Border { CornerRadius = new CornerRadius(3) };
         subscriptionTrack.Children.Add(subscriptionFill);
         var bar = new Border
         {
-            Height = 5, CornerRadius = new CornerRadius(3), Background = Brush.Parse("#433753"),
+            Height = 5, CornerRadius = new CornerRadius(3), Background = B(P.Track),
             Child = subscriptionTrack, ClipToBounds = true,
         };
         UpdateSubscription();
@@ -500,8 +599,8 @@ internal sealed class MainWindow : Window
         figures.Children.Add(expiryText);
         return new Border
         {
-            Padding = new Thickness(9, 7), CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1), BorderBrush = PanelStroke, Background = MeterSurface,
+            Padding = new Thickness(10, 7), CornerRadius = new CornerRadius(9),
+            BorderThickness = new Thickness(1), BorderBrush = B(P.Stroke), Background = B(P.Light ? P.PanelAlt : P.Bg),
             Child = new StackPanel { Spacing = 6, Children = { figures, bar } },
         };
     }
@@ -511,10 +610,10 @@ internal sealed class MainWindow : Window
         if (subscriptionTrack is null || remainingText is null || expiryText is null || subscriptionFill is null ||
             view.Subscription?.ExpiresAt is not { } expiry) return;
         var data = SubscriptionCountdown.Calculate(DateTimeOffset.Now, view.Subscription.StartsAt, expiry);
-        var color = data.Warning ? Warning : Lavender;
+        var color = B(data.Warning ? P.Warn : P.Accent);
         remainingText.Text = data.Remaining;
         remainingText.Foreground = color;
-        expiryText.Text = $"До {expiry.ToLocalTime():dd.MM.yyyy · HH:mm}";
+        expiryText.Text = $"до {expiry.ToLocalTime():dd.MM.yyyy · HH:mm}";
         subscriptionTrack.ColumnDefinitions = new ColumnDefinitions
         {
             new(new GridLength(data.Fraction, GridUnitType.Star)),
@@ -527,26 +626,48 @@ internal sealed class MainWindow : Window
     private Control ServerCatalog(IReadOnlyList<VpnNode> nodes, double oldOffset)
     {
         var panel = new Grid { RowDefinitions = new("Auto,*"), RowSpacing = 9 };
-        var header = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 6 };
-        var title = Label("Серверы", 17, TextColor, true);
+        var header = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 8 };
+        var title = Label("Серверы", 16, B(P.Text), true);
         title.VerticalAlignment = VerticalAlignment.Center;
         header.Children.Add(title);
+        if (nodes.Count > 0)
+        {
+            var online = nodes.Count(node => node.Status == "online");
+            var count = new Border
+            {
+                Padding = new Thickness(7, 2), CornerRadius = new CornerRadius(8), Background = B(P.AccentSoft),
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left,
+                Child = Tech($"{online}/{nodes.Count} онлайн", 10, B(P.Accent), true),
+            };
+            Grid.SetColumn(count, 1);
+            header.Children.Add(count);
+        }
         var refresh = HeaderButton(RefreshPath, "Обновить серверы", () => DoAsync(() => controller.RefreshAsync(lifetime.Token)));
         refresh.IsEnabled = !busy;
-        Grid.SetColumn(refresh, 1);
+        Grid.SetColumn(refresh, 2);
         header.Children.Add(refresh);
         panel.Children.Add(header);
         if (nodes.Count == 0)
         {
-            var empty = Label(view.Subscription?.Active == true ? "Нет доступных серверов" : "Серверы доступны с VIP", 13, Muted);
-            empty.HorizontalAlignment = HorizontalAlignment.Center;
-            empty.VerticalAlignment = VerticalAlignment.Center;
+            var empty = new StackPanel
+            {
+                Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new Border
+                    {
+                        Width = 44, Height = 44, CornerRadius = new CornerRadius(22), Background = B(P.AccentSoft),
+                        HorizontalAlignment = HorizontalAlignment.Center, Child = Glyph(GlobePath, B(P.Accent), 22),
+                    },
+                    Label(view.Subscription?.Active == true ? "Нет доступных серверов" : "Серверы доступны с VIP", 13, B(P.Muted)),
+                },
+            };
             Grid.SetRow(empty, 1);
             panel.Children.Add(empty);
         }
         else
         {
-            var list = new StackPanel { Spacing = 6 };
+            var list = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, nodes.Count > 5 ? 10 : 0, 0) };
             foreach (var node in nodes) list.Children.Add(ServerRow(node));
             var scroll = new ScrollViewer
             {
@@ -565,50 +686,53 @@ internal sealed class MainWindow : Window
     {
         var isSelected = selected == node.Id;
         var online = node.Status == "online";
-        var row = new Grid { ColumnDefinitions = new("28,*,Auto"), ColumnSpacing = 7 };
-        row.Children.Add(new Border
-        {
-            Width = 28, Height = 28, CornerRadius = new CornerRadius(7), Background = Brush.Parse("#352A47"),
-            Child = Glyph(GlobePath, Lavender, 15),
-        });
-        var name = Label(node.Name, 12.5, TextColor, true);
+        var live = view.Stage == VpnStage.Connected && view.ConnectedServer == node.Id;
+        var row = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 9 };
+        var badge = CountryBadge(node.Country, 30);
+        if (!online) badge.Opacity = 0.5;
+        row.Children.Add(badge);
+        var name = Label(node.Name, 13, B(online ? P.Text : P.Muted), true);
         name.TextWrapping = TextWrapping.NoWrap;
         name.TextTrimming = TextTrimming.CharacterEllipsis;
-        var caption = Tech($"{node.City}, {node.Country}  ·  {(node.Protocol == "amneziawg" ? "AmneziaWG" : "WireGuard")}", 9.5, Muted);
+        var place = string.IsNullOrWhiteSpace(node.City) ? Countries.Name(node.Country)
+            : $"{node.City} · {Countries.Name(node.Country)}";
+        var caption = Label(place, 11, B(P.Muted));
         caption.TextWrapping = TextWrapping.NoWrap;
         caption.TextTrimming = TextTrimming.CharacterEllipsis;
-        var details = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Children = { name, caption } };
+        var details = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center, Children = { name, caption } };
         Grid.SetColumn(details, 1);
         row.Children.Add(details);
 
-        var ping = node.PingMs is { } ms ? $"Пинг {ms} мс" : "Пинг —";
         var stats = new StackPanel
         {
             Spacing = 3, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
         };
         if (online)
         {
-            var latency = Tech(ping, 9.5, isSelected ? Mint : Lavender, true);
-            latency.TextAlignment = TextAlignment.Right;
-            stats.Children.Add(new Border
+            var ms = node.PingMs;
+            var quality = ms is null ? 0 : ms <= 80 ? 3 : ms <= 160 ? 2 : 1;
+            var tone = quality switch { 3 => P.Good, 2 => P.Accent, 1 => P.Warn, _ => P.Muted };
+            var latency = new StackPanel
             {
-                Background = isSelected ? Brush.Parse("#34384C") : MeterSurface,
-                Padding = new Thickness(4, 2), CornerRadius = new CornerRadius(4), Child = latency,
-                HorizontalAlignment = HorizontalAlignment.Right,
-            });
-            var users = Tech(node.ConnectedUsers is { } count ? $"{count} онлайн" : "— онлайн", 9.5, Muted);
-            users.TextAlignment = TextAlignment.Right;
+                Orientation = Orientation.Horizontal, Spacing = 5, HorizontalAlignment = HorizontalAlignment.Right,
+                Children = { SignalBars(quality, tone), Tech(ms is { } value ? $"{value} мс" : "— мс", 10.5, B(tone), true) },
+            };
+            stats.Children.Add(latency);
+            var users = Tech(live ? "вы здесь" : node.ConnectedUsers is { } count ? $"{count} онлайн" : "— онлайн",
+                9.5, B(live ? P.Good : P.Muted));
+            users.HorizontalAlignment = HorizontalAlignment.Right;
             stats.Children.Add(users);
         }
-        else stats.Children.Add(Tech("Недоступен", 9.5, Warning));
+        else stats.Children.Add(Tech("недоступен", 10, B(P.Warn)));
         Grid.SetColumn(stats, 2);
         row.Children.Add(stats);
+        ToolTip.SetTip(row, node.Protocol == "amneziawg" ? "AmneziaWG" : "WireGuard");
 
         if (!online)
             return new Border
             {
-                Padding = new Thickness(8, 7), CornerRadius = new CornerRadius(9), Background = PanelColor,
-                BorderThickness = new Thickness(1), BorderBrush = PanelStroke, Child = row,
+                Padding = new Thickness(8, 6), CornerRadius = new CornerRadius(10), Background = B(P.Panel),
+                BorderThickness = new Thickness(1), BorderBrush = B(P.Stroke), Child = row, MinHeight = 46,
             };
         var item = Button(row, async () =>
         {
@@ -623,14 +747,42 @@ internal sealed class MainWindow : Window
         });
         item.IsEnabled = !busy && !IsConnecting;
         item.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        item.MinHeight = 50;
+        item.MinHeight = 46;
         item.Padding = new Thickness(8, 6);
-        item.CornerRadius = new CornerRadius(9);
-        item.Background = Brush.Parse(isSelected ? "#35294A" : "#221C30");
-        item.BorderBrush = isSelected ? ActiveBorder : PanelStroke;
+        item.CornerRadius = new CornerRadius(10);
+        item.Background = B(isSelected ? (live ? P.GoodSoft : P.AccentSoft) : P.PanelAlt);
+        item.BorderBrush = B(isSelected ? (live ? P.GoodStroke : P.AccentStroke) : P.Stroke);
+        if (isSelected)
+        {
+            item.Resources["ButtonBackgroundPointerOver"] = item.Background;
+            item.Resources["ButtonBorderBrushPointerOver"] = item.BorderBrush;
+        }
         AutomationProperties.SetName(item, node.Name);
         return item;
     }
+
+    private static Control SignalBars(int quality, Color tone)
+    {
+        var bars = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        for (var level = 1; level <= 3; level++)
+            bars.Children.Add(new Rectangle
+            {
+                Width = 3, Height = 3 + level * 3, RadiusX = 1, RadiusY = 1, VerticalAlignment = VerticalAlignment.Bottom,
+                Fill = B(level <= quality ? tone : P.Track),
+            });
+        return bars;
+    }
+
+    private static Border CountryBadge(string country, double size) => new()
+    {
+        Width = size, Height = size, CornerRadius = new CornerRadius(size * 0.28), Background = B(P.AccentSoft),
+        BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center,
+        Child = new TextBlock
+        {
+            Text = Countries.Code(country), FontFamily = Mono, FontWeight = FontWeight.SemiBold, FontSize = size * 0.36,
+            Foreground = B(P.Accent), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        },
+    };
 
     private static Grid Pair(Control main, Control aside)
     {
@@ -641,17 +793,23 @@ internal sealed class MainWindow : Window
         return grid;
     }
 
-    private static Grid Portrait(double width, double height)
+    private static Grid Portrait(double width, double height, Color[] halo)
     {
         var art = new Grid { Width = width, Height = height, IsHitTestVisible = false };
+        var ring = width - 14;
         art.Children.Add(new Ellipse
         {
-            Width = width - 18, Height = width - 18, VerticalAlignment = VerticalAlignment.Center,
+            Width = ring + 10, Height = ring + 10, VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center, Fill = B(halo[2]), Opacity = 0.16,
+        });
+        art.Children.Add(new Ellipse
+        {
+            Width = ring, Height = ring, VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Stroke = Brush.Parse("#625179"), StrokeThickness = 1,
+            Stroke = B(halo[2]), StrokeThickness = 1.5,
             Fill = new RadialGradientBrush
             {
-                GradientStops = { new GradientStop(Color.Parse("#46365C"), 0), new GradientStop(Color.Parse("#2E2340"), 1) },
+                GradientStops = { new GradientStop(halo[0], 0), new GradientStop(halo[1], 1) },
             },
         });
         art.Children.Add(new Image
@@ -662,25 +820,42 @@ internal sealed class MainWindow : Window
         return art;
     }
 
-    private static Border StateChip(string caption, IBrush color) => new()
+    private static Border StateChip(string caption, Color color, Color fill) => new()
     {
-        Background = Brush.Parse("#372C49"), Padding = new Thickness(7, 4), CornerRadius = new CornerRadius(5),
-        HorizontalAlignment = HorizontalAlignment.Left, Child = Tech(caption, 10, color, true),
+        Background = B(fill), Padding = new Thickness(8, 3), CornerRadius = new CornerRadius(9),
+        HorizontalAlignment = HorizontalAlignment.Left,
+        Child = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 5,
+            Children =
+            {
+                new Ellipse { Width = 6, Height = 6, Fill = B(color), VerticalAlignment = VerticalAlignment.Center },
+                Label(caption, 11, B(color), true),
+            },
+        },
     };
 
     private static Border Feedback(string message) => new()
     {
-        Background = Brush.Parse("#392632"), BorderBrush = Brush.Parse("#614050"), BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(7), Padding = new Thickness(8, 5), Child = Label(message, 11, ErrorColor),
+        Background = B(P.ErrorSoft), BorderBrush = B(P.ErrorStroke), BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(8), Padding = new Thickness(9, 6), Child = Label(message, 11.5, B(P.ErrorText)),
     };
 
     private const string ShieldPath = "M12 2 3 6v5c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V6l-9-4Zm-1.25 14.5-4-4 1.4-1.4 2.6 2.6 5-5 1.4 1.4-6.4 6.4Z";
     private const string RefreshPath = "M17.65 6.35A7.95 7.95 0 1 0 12 20v-2a6 6 0 1 1 4.22-10.27L13 11h7V4l-2.35 2.35Z";
     private const string GlobePath = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm6.92 6h-3a15.7 15.7 0 0 0-1.38-3.56A8 8 0 0 1 18.92 8ZM12 4c.83 1.2 1.48 2.55 1.9 4h-3.8A14 14 0 0 1 12 4ZM4.26 14a8 8 0 0 1 0-4h3.38a17 17 0 0 0 0 4H4.26Zm.82 2h3c.34 1.24.8 2.43 1.38 3.56A8 8 0 0 1 5.08 16Zm3-8h-3a8 8 0 0 1 4.38-3.56A15.7 15.7 0 0 0 8.08 8ZM12 20a14 14 0 0 1-1.9-4h3.8a14 14 0 0 1-1.9 4Zm2.36-6H9.64a15.2 15.2 0 0 1 0-4h4.72a15.2 15.2 0 0 1 0 4ZM16.36 14a17 17 0 0 0 0-4h3.38a8 8 0 0 1 0 4Zm2.56 2a8 8 0 0 1-4.38 3.56A15.7 15.7 0 0 0 15.92 16h3Z";
     private const string GearPath = "M10 2h4l.6 2.4 1.5.8 2.4-.7 2 3.5-1.7 1.8v1.7l1.7 1.8-2 3.5-2.4-.7-1.5.8-.6 2.4h-4l-.6-2.4-1.5-.8-2.4.7-2-3.5 1.7-1.8V9.8L3.5 8l2-3.5 2.4.7 1.5-.8L10 2Zm2 5.8a2.9 2.9 0 1 0 0 5.8 2.9 2.9 0 0 0 0-5.8Z";
+    private const string HomePath = "M12 3 2 11.5l1.3 1.5L5 11.6V20h5v-5h4v5h5v-8.4l1.7 1.4 1.3-1.5L12 3Z";
+    private const string SunPath = "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm-1-6h2v3h-2V1Zm0 19h2v3h-2v-3ZM1 11h3v2H1v-2Zm19 0h3v2h-3v-2ZM4.2 5.6l1.4-1.4 2.1 2.1-1.4 1.4-2.1-2.1Zm12.1 12.1 1.4-1.4 2.1 2.1-1.4 1.4-2.1-2.1ZM4.2 18.4l2.1-2.1 1.4 1.4-2.1 2.1-1.4-1.4ZM16.3 6.3l2.1-2.1 1.4 1.4-2.1 2.1-1.4-1.4Z";
+    private const string MoonPath = "M12.3 2a9.5 9.5 0 1 0 9.6 12.2A7.6 7.6 0 0 1 12.3 2Z";
     private const string MinimizePath = "M4 11h16v2H4Z";
     private const string ClosePath = "m6 4.6 6 6 6-6 1.4 1.4-6 6 6 6-1.4 1.4-6-6-6 6L4.6 18l6-6-6-6Z";
     private const string PowerPath = "M11 2h2v10h-2V2ZM7 4.2l1.2 1.6a7 7 0 1 0 7.6 0L17 4.2a9 9 0 1 1-10 0Z";
+    private const string DevicesPath = "M4 5h16v10H4V5Zm-2-2v14h9v2H7v2h10v-2h-4v-2h9V3H2Z";
+    private const string InfoPath = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z";
+    private const string HeartPath = "M12 21 10.6 19.7C5.4 15 2 12 2 8.3 2 5.3 4.3 3 7.3 3c1.7 0 3.3.8 4.7 2.1C13.4 3.8 15 3 16.7 3 19.7 3 22 5.3 22 8.3c0 3.7-3.4 6.7-8.6 11.4L12 21Z";
+    private const string LogoutPath = "M10 3H4v18h6v-2H6V5h4V3Zm6.6 4.4L15.2 8.8 17.4 11H9v2h8.4l-2.2 2.2 1.4 1.4L21.2 12l-4.6-4.6Z";
+    private const string LogPath = "M6 2h9l5 5v15H6V2Zm8 1.5V8h4.5L14 3.5ZM8 12v2h8v-2H8Zm0 4v2h8v-2H8Z";
 
     private static PathIcon Glyph(string path, IBrush color, double size) => new()
     {
@@ -690,12 +865,15 @@ internal sealed class MainWindow : Window
 
     private Button HeaderButton(string path, string name, Func<Task> click)
     {
-        var button = Button(Glyph(path, Lavender, 14), click);
-        button.Width = 29;
-        button.Height = 27;
+        var button = Button(Glyph(path, B(P.Accent), 14), click);
+        button.Width = 30;
+        button.Height = 28;
         button.MinHeight = 0;
         button.Padding = new Thickness(0);
-        button.CornerRadius = new CornerRadius(7);
+        button.CornerRadius = new CornerRadius(8);
+        button.Background = Brushes.Transparent;
+        button.BorderBrush = Brushes.Transparent;
+        button.Resources["ButtonBorderBrushPointerOver"] = Brushes.Transparent;
         AutomationProperties.SetName(button, name);
         ToolTip.SetTip(button, name);
         return button;
@@ -704,55 +882,189 @@ internal sealed class MainWindow : Window
     private Control DrawSettings()
     {
         var preferences = new StackPanel { Spacing = 8 };
-        var actions = new StackPanel { Spacing = 8 };
-        actions.Children.Add(Label("Аккаунт", 20, TextColor, true));
-        preferences.Children.Add(Label("Настройки", 20, TextColor, true));
-        actions.Children.Add(Tech(view.Account!.Login, 13, Muted));
+        preferences.Children.Add(Label("Настройки", 17, B(P.Text), true));
+        preferences.Children.Add(Section("Оформление"));
+        preferences.Children.Add(ThemeSelector());
+        preferences.Children.Add(Section("Запуск"));
         if (OperatingSystem.IsWindows())
-        {
-            var auto = new CheckBox { Content = "Запускать при входе в Windows", IsChecked = Settings.AutoStartEnabled() };
-            auto.IsCheckedChanged += (_, _) => { if (OperatingSystem.IsWindows()) Settings.AutoStart(auto.IsChecked == true); };
-            preferences.Children.Add(auto);
-        }
+            preferences.Children.Add(Switch("Запускать вместе с Windows", Settings.AutoStartEnabled(),
+                enabled => { if (OperatingSystem.IsWindows()) Settings.AutoStart(enabled); }));
         else
-        {
-            var auto = new CheckBox { Content = "Запускать при входе", IsChecked = Settings.LinuxAutoStartEnabled };
-            auto.IsCheckedChanged += (_, _) => Settings.LinuxAutoStart(auto.IsChecked == true);
-            preferences.Children.Add(auto);
-        }
+            preferences.Children.Add(Switch("Запускать при входе в систему", Settings.LinuxAutoStartEnabled,
+                Settings.LinuxAutoStart));
         resume = File.Exists(Path.Combine(Settings.Data, "resume"));
-        var restore = new CheckBox { Content = "Восстанавливать подключение при запуске", IsChecked = resume };
-        restore.IsCheckedChanged += (_, _) =>
+        preferences.Children.Add(Switch("Восстанавливать подключение", resume, enabled =>
         {
             Directory.CreateDirectory(Settings.Data);
-            resume = restore.IsChecked == true;
+            resume = enabled;
             if (resume) File.WriteAllText(Path.Combine(Settings.Data, "resume"), "");
             else File.Delete(Path.Combine(Settings.Data, "resume"));
             SavePreferred(view.ConnectedServer);
-        };
-        preferences.Children.Add(restore);
-        if (OperatingSystem.IsWindows())
-            preferences.Children.Add(Button("Журнал сбоев", OpenFailureLog));
-        actions.Children.Add(Button("Устройства", () => DoAsync(async () =>
+        }));
+        var version = Tech($"L0reVPN {AppVersion}", 10, B(P.Muted));
+        var left = new Grid { RowDefinitions = new("*,Auto") };
+        left.Children.Add(preferences);
+        Grid.SetRow(version, 1);
+        left.Children.Add(version);
+
+        var actions = new StackPanel { Spacing = 6 };
+        actions.Children.Add(Label("Аккаунт", 17, B(P.Text), true));
+        actions.Children.Add(AccountRow());
+        actions.Children.Add(MenuItem(DevicesPath, "Устройства", () => DoAsync(async () =>
         {
             var devices = await controller.DevicesAsync(lifetime.Token);
             await DeviceDialog(devices);
         })));
-        actions.Children.Add(Button("Помощь и данные", () => MessageDialog("О сервисе",
+        actions.Children.Add(MenuItem(InfoPath, "Помощь и данные", () => MessageDialog("О сервисе",
             "Для помощи обратитесь к администратору сервиса. Соблюдайте применимое законодательство. " +
             "Мы храним данные аккаунта, устройства и события подключения для работы VPN. Содержимое трафика не сохраняется.")));
-        actions.Children.Add(Button("От автора", () =>
+        actions.Children.Add(MenuItem(HeartPath, "От автора", () =>
         {
             screen = "author";
             Draw();
             return Task.CompletedTask;
         }));
-        actions.Children.Add(Button("Выйти из аккаунта", () => DoAsync(async () =>
+        if (OperatingSystem.IsWindows()) actions.Children.Add(MenuItem(LogPath, "Журнал сбоев", OpenFailureLog));
+        actions.Children.Add(MenuItem(LogoutPath, "Выйти из аккаунта", () => DoAsync(async () =>
         {
             SavePreferred(null);
             await controller.LogoutAsync(lifetime.Token);
-        })));
-        return Pair(Card(preferences, 15), Card(actions, 15));
+        }), danger: true));
+        return Pair(Card(left, 16), Card(new ScrollViewer { Content = actions }, 14));
+    }
+
+    private Control AccountRow()
+    {
+        var login = view.Account!.Login;
+        var vip = view.Subscription is { Active: true, ExpiresAt: { } until }
+            ? $"VIP до {until.ToLocalTime():dd.MM.yyyy}" : view.Subscription?.Active == true ? "VIP активен" : "Без VIP";
+        var avatar = new Border
+        {
+            Width = 34, Height = 34, CornerRadius = new CornerRadius(17), Background = B(P.AccentSoft),
+            BorderBrush = B(P.AccentStroke), BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = login.Length > 0 ? char.ToUpperInvariant(login[0]).ToString() : "?", FontWeight = FontWeight.SemiBold,
+                FontSize = 15, Foreground = B(P.Accent), HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        var name = Tech(login, 13, B(P.Text), true);
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        name.TextWrapping = TextWrapping.NoWrap;
+        var text = new StackPanel
+        {
+            Spacing = 1, VerticalAlignment = VerticalAlignment.Center,
+            Children = { name, Label(vip, 11, B(view.Subscription?.Active == true ? P.Good : P.Muted)) },
+        };
+        var row = new Grid { ColumnDefinitions = new("Auto,*"), ColumnSpacing = 10, Margin = new Thickness(0, 2, 0, 4) };
+        row.Children.Add(avatar);
+        Grid.SetColumn(text, 1);
+        row.Children.Add(text);
+        return row;
+    }
+
+    private static TextBlock Section(string title)
+    {
+        var label = Label(title.ToUpperInvariant(), 10, B(P.Muted), true);
+        label.LetterSpacing = 0.6;
+        label.Margin = new Thickness(0, 6, 0, 0);
+        return label;
+    }
+
+    private Control ThemeSelector()
+    {
+        var track = new Grid { ColumnDefinitions = new("*,*,*"), ColumnSpacing = 3 };
+        (string Value, string Caption, string Icon)[] options =
+        [
+            (ThemeChoice.DarkMode, "Тёмная", MoonPath),
+            (ThemeChoice.LightMode, "Светлая", SunPath),
+            (ThemeChoice.SystemMode, "Системная", DevicesPath),
+        ];
+        for (var index = 0; index < options.Length; index++)
+        {
+            var (value, caption, icon) = options[index];
+            var current = theme == value;
+            var ink = B(current ? P.Accent : P.Muted);
+            var option = Button(new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 6,
+                Children = { Glyph(icon, ink, 12), Label(caption, 12, ink, current) },
+            }, () =>
+            {
+                ChangeTheme(value);
+                return Task.CompletedTask;
+            });
+            option.MinHeight = 32;
+            option.Padding = new Thickness(4, 4);
+            option.CornerRadius = new CornerRadius(8);
+            option.Background = current ? B(P.Panel) : Brushes.Transparent;
+            option.BorderBrush = current ? B(P.AccentStroke) : Brushes.Transparent;
+            AutomationProperties.SetName(option, $"Тема: {caption}");
+            Grid.SetColumn(option, index);
+            track.Children.Add(option);
+        }
+        return new Border
+        {
+            Padding = new Thickness(3), CornerRadius = new CornerRadius(11), Background = B(P.Light ? P.PanelAlt : P.Bg),
+            BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1), Child = track,
+        };
+    }
+
+    private static Control Switch(string caption, bool value, Action<bool> changed)
+    {
+        var toggle = new ToggleSwitch
+        {
+            IsChecked = value, OnContent = null, OffContent = null, MinWidth = 0,
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+        };
+        toggle.Resources["ToggleSwitchFillOn"] = B(P.Primary);
+        toggle.Resources["ToggleSwitchFillOnPointerOver"] = B(P.PrimaryHover);
+        toggle.Resources["ToggleSwitchFillOnPressed"] = B(P.PrimaryPressed);
+        toggle.Resources["ToggleSwitchKnobFillOn"] = B(P.PrimaryInk);
+        toggle.Resources["ToggleSwitchKnobFillOnPointerOver"] = B(P.PrimaryInk);
+        toggle.Resources["ToggleSwitchKnobFillOnPressed"] = B(P.PrimaryInk);
+        toggle.Resources["ToggleSwitchFillOff"] = B(P.Light ? P.PanelAlt : P.Bg);
+        toggle.Resources["ToggleSwitchFillOffPointerOver"] = B(P.ButtonHover);
+        toggle.Resources["ToggleSwitchStrokeOff"] = B(P.AccentStroke);
+        toggle.Resources["ToggleSwitchStrokeOffPointerOver"] = B(P.Accent);
+        toggle.Resources["ToggleSwitchKnobFillOff"] = B(P.Muted);
+        toggle.Resources["ToggleSwitchKnobFillOffPointerOver"] = B(P.Accent);
+        toggle.IsCheckedChanged += (_, _) => changed(toggle.IsChecked == true);
+        AutomationProperties.SetName(toggle, caption);
+        var text = Label(caption, 12.5, B(P.Text));
+        text.VerticalAlignment = VerticalAlignment.Center;
+        var row = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8, MinHeight = 32 };
+        row.Children.Add(text);
+        Grid.SetColumn(toggle, 1);
+        row.Children.Add(toggle);
+        return row;
+    }
+
+    private Button MenuItem(string icon, string caption, Func<Task> click, bool danger = false)
+    {
+        var tone = B(danger ? P.ErrorText : P.Text);
+        var content = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 10 };
+        content.Children.Add(Glyph(icon, B(danger ? P.ErrorText : P.Accent), 15));
+        var text = Label(caption, 13, tone, true);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(text, 1);
+        content.Children.Add(text);
+        if (!danger)
+        {
+            var chevron = Label("›", 16, B(P.Muted));
+            chevron.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(chevron, 2);
+            content.Children.Add(chevron);
+        }
+        var button = Button(content, click);
+        button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        button.Padding = new Thickness(11, 5);
+        button.MinHeight = 36;
+        button.CornerRadius = new CornerRadius(10);
+        button.Background = B(P.PanelAlt);
+        AutomationProperties.SetName(button, caption);
+        return button;
     }
 
     private async Task OpenFailureLog()
@@ -777,7 +1089,7 @@ internal sealed class MainWindow : Window
 
     internal Control DrawAuthor()
     {
-        var note = new StackPanel { Spacing = 12 };
+        var note = new StackPanel { Spacing = 12, Margin = new Thickness(0, 0, 8, 0) };
         var header = new DockPanel();
         var back = Button("← Настройки", () =>
         {
@@ -785,16 +1097,24 @@ internal sealed class MainWindow : Window
             Draw();
             return Task.CompletedTask;
         });
+        back.HorizontalAlignment = HorizontalAlignment.Right;
         DockPanel.SetDock(back, Dock.Right);
         header.Children.Add(back);
-        header.Children.Add(Label("От автора", 20, TextColor, true));
+        var heading = Label("От автора", 19, B(P.Text), true);
+        heading.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(heading);
         note.Children.Add(header);
         using var stream = typeof(MainWindow).Assembly.GetManifestResourceStream("L0reVPN.Author.txt")!;
         using var reader = new StreamReader(stream);
         while (reader.ReadLine() is { } line)
-            if (!string.IsNullOrWhiteSpace(line)) note.Children.Add(Label(line, 15, TextColor));
-        note.Children.Add(Label("— Emptyroom", 14, Lavender, true));
-        return Card(new ScrollViewer { Content = note }, 16);
+            if (!string.IsNullOrWhiteSpace(line))
+            {
+                var paragraph = Label(line, 14.5, B(P.Text));
+                paragraph.LineHeight = 22;
+                note.Children.Add(paragraph);
+            }
+        note.Children.Add(Label("— Emptyroom", 14, B(P.Accent), true));
+        return Card(new ScrollViewer { Content = note }, 18);
     }
 
     private async Task DeviceDialog(ClientDevice[] devices)
@@ -803,16 +1123,34 @@ internal sealed class MainWindow : Window
         var body = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
         foreach (var device in devices)
         {
-            var text = device.DeviceName + (device.RevokedAt.HasValue ? " · отозвано" : "");
-            body.Children.Add(Label(text, 14, TextColor));
-            if (!device.RevokedAt.HasValue)
-                body.Children.Add(Button("Отозвать " + device.DeviceName, async () =>
+            var revoked = device.RevokedAt.HasValue;
+            var row = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 10 };
+            row.Children.Add(Glyph(DevicesPath, B(revoked ? P.Muted : P.Accent), 16));
+            var name = Label(device.DeviceName + (revoked ? " · отозвано" : ""), 13.5, B(revoked ? P.Muted : P.Text), !revoked);
+            name.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(name, 1);
+            row.Children.Add(name);
+            if (!revoked)
+            {
+                var revoke = Button("Отозвать", async () =>
                 {
                     await controller.RevokeAsync(device.Id, lifetime.Token);
                     dialog.Close();
-                }));
+                });
+                revoke.HorizontalAlignment = HorizontalAlignment.Right;
+                revoke.Foreground = B(P.ErrorText);
+                revoke.Resources["ButtonForegroundPointerOver"] = revoke.Foreground;
+                AutomationProperties.SetName(revoke, "Отозвать " + device.DeviceName);
+                Grid.SetColumn(revoke, 2);
+                row.Children.Add(revoke);
+            }
+            body.Children.Add(new Border
+            {
+                Padding = new Thickness(10, 6), CornerRadius = new CornerRadius(10), Background = B(P.Panel),
+                BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1), Child = row, MinHeight = 44,
+            });
         }
-        if (devices.Length == 0) body.Children.Add(Label("Устройств пока нет.", 14, Muted));
+        if (devices.Length == 0) body.Children.Add(Label("Устройств пока нет.", 14, B(P.Muted)));
         body.Children.Add(Button("Закрыть", () => { dialog.Close(); return Task.CompletedTask; }));
         await dialog.ShowDialog(this);
     }
@@ -821,17 +1159,26 @@ internal sealed class MainWindow : Window
     {
         var dialog = Dialog(title);
         var body = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
-        body.Children.Add(Label(message, 15, TextColor));
+        var text = Label(message, 14.5, B(P.Text));
+        text.LineHeight = 22;
+        body.Children.Add(text);
         body.Children.Add(Button("Закрыть", () => { dialog.Close(); return Task.CompletedTask; }));
         return dialog.ShowDialog(this);
     }
 
-    private static Window Dialog(string title) => new()
+    private static Window Dialog(string title)
     {
-        Title = title, Width = 430, Height = 410, Background = BackgroundColor,
-        WindowStartupLocation = WindowStartupLocation.CenterOwner,
-        Content = new ScrollViewer { Content = new StackPanel { Margin = new Thickness(18), Spacing = 10 } },
-    };
+        var heading = Label(title, 18, B(P.Text), true);
+        return new Window
+        {
+            Title = title, Width = 430, Height = 410, Background = B(P.Bg), RequestedThemeVariant = P.Variant,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, CanResize = false,
+            Content = new ScrollViewer
+            {
+                Content = new StackPanel { Margin = new Thickness(20, 18), Spacing = 10, Children = { heading } },
+            },
+        };
+    }
 
     private Guid? LoadPreferred()
     {
@@ -869,30 +1216,41 @@ internal sealed class MainWindow : Window
         var button = new Button
         {
             Content = content, IsEnabled = !busy, CornerRadius = new CornerRadius(11),
-            Padding = new Thickness(10, 5), MinHeight = 33, BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 6), MinHeight = 34, BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center,
-            Background = Brush.Parse("#272034"), BorderBrush = PanelStroke, Foreground = TextColor,
+            Background = B(P.Button), BorderBrush = B(P.Stroke), Foreground = B(P.Text),
         };
-        button.Resources["ButtonBackgroundPointerOver"] = HoverSurface;
-        button.Resources["ButtonBorderBrushPointerOver"] = ActiveBorder;
+        button.Resources["ButtonBackgroundPointerOver"] = B(P.ButtonHover);
+        button.Resources["ButtonBorderBrushPointerOver"] = B(P.StrokeStrong);
         button.Resources["ButtonForegroundPointerOver"] = button.Foreground;
+        button.Resources["ButtonBackgroundPressed"] = B(P.ButtonPressed);
+        button.Resources["ButtonBorderBrushPressed"] = B(P.StrokeStrong);
+        button.Resources["ButtonForegroundPressed"] = button.Foreground;
+        button.Resources["ButtonBackgroundDisabled"] = B(P.Button);
+        button.Resources["ButtonBorderBrushDisabled"] = B(P.Stroke);
+        button.Resources["ButtonForegroundDisabled"] = B(P.Muted);
         if (primary)
         {
-            button.Background = Brush.Parse("#BCE6CE");
-            button.BorderBrush = Brush.Parse("#D4F1DD");
-            button.Foreground = ActiveInk;
+            button.Background = B(P.Primary);
+            button.BorderBrush = B(P.Primary);
+            button.Foreground = B(P.PrimaryInk);
             button.FontWeight = FontWeight.SemiBold;
-            button.MinHeight = 39;
-            var hover = Brush.Parse("#D0F4E0");
-            button.Resources["ButtonBackgroundPointerOver"] = hover;
-            button.Resources["ButtonBorderBrushPointerOver"] = hover;
+            button.MinHeight = 40;
+            button.Resources["ButtonBackgroundPointerOver"] = B(P.PrimaryHover);
+            button.Resources["ButtonBorderBrushPointerOver"] = B(P.PrimaryHover);
             button.Resources["ButtonForegroundPointerOver"] = button.Foreground;
-            button.Resources["ButtonBackgroundPressed"] = Brush.Parse("#A1DAB9");
+            button.Resources["ButtonBackgroundPressed"] = B(P.PrimaryPressed);
+            button.Resources["ButtonBorderBrushPressed"] = B(P.PrimaryPressed);
             button.Resources["ButtonForegroundPressed"] = button.Foreground;
+            button.Resources["ButtonBackgroundDisabled"] = B(P.Light ? P.GoodSoft : P.GoodSoft);
+            button.Resources["ButtonBorderBrushDisabled"] = B(P.GoodStroke);
+            button.Resources["ButtonForegroundDisabled"] = B(P.Light ? P.Good : P.Muted);
         }
         button.Click += async (_, _) => await click();
         return button;
     }
+
+    private static IBrush B(Color color) => new SolidColorBrush(color);
 
     private static TextBlock Label(string value, double size, IBrush color, bool weight = false) => new()
     {
@@ -909,21 +1267,47 @@ internal sealed class MainWindow : Window
 
     private static Control Field(string title, TextBox input)
     {
-        input.MinHeight = 33;
-        input.Padding = new Thickness(9, 5);
-        input.Background = Brush.Parse("#15111F");
-        input.BorderBrush = PanelStroke;
-        input.Foreground = TextColor;
+        input.MinHeight = 34;
+        input.Padding = new Thickness(10, 6);
         input.CornerRadius = new CornerRadius(9);
+        input.Background = B(P.Input);
+        input.BorderBrush = B(P.Stroke);
+        input.Foreground = B(P.Text);
+        input.Resources["TextControlBackground"] = B(P.Input);
+        input.Resources["TextControlBackgroundPointerOver"] = B(P.Input);
+        input.Resources["TextControlBackgroundFocused"] = B(P.Input);
+        input.Resources["TextControlBorderBrush"] = B(P.Stroke);
+        input.Resources["TextControlBorderBrushPointerOver"] = B(P.StrokeStrong);
+        input.Resources["TextControlBorderBrushFocused"] = B(P.AccentStroke);
+        input.Resources["TextControlForeground"] = B(P.Text);
+        input.Resources["TextControlForegroundPointerOver"] = B(P.Text);
+        input.Resources["TextControlForegroundFocused"] = B(P.Text);
+        input.Resources["TextControlPlaceholderForeground"] = B(P.Muted);
+        input.Resources["TextControlPlaceholderForegroundPointerOver"] = B(P.Muted);
+        input.Resources["TextControlPlaceholderForegroundFocused"] = B(P.Muted);
+        input.Resources["TextControlSelectionHighlightColor"] = B(P.AccentStroke);
         return new StackPanel
         {
-            Spacing = 3, Children = { Label(title, 12, TextColor, true), input },
+            Spacing = 4, Children = { Label(title, 11.5, B(P.Muted), true), input },
         };
     }
 
     private static Border Card(Control content, double padding = 22) => new()
     {
-        Child = content, Background = PanelColor, BorderBrush = PanelStroke, BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(13), Padding = new Thickness(padding),
+        Child = content, Background = B(P.Panel), BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(14), Padding = new Thickness(padding),
     };
+
+    /// <summary>The highlighted card with the mascot: a soft diagonal gradient over the panel colour.</summary>
+    private static Border Hero(Control content, double padding)
+    {
+        var card = Card(content, padding);
+        card.Background = new LinearGradientBrush
+        {
+            StartPoint = RelativePoint.TopLeft, EndPoint = RelativePoint.BottomRight,
+            GradientStops = { new GradientStop(P.HeroA, 0), new GradientStop(P.HeroB, 1) },
+        };
+        card.BorderBrush = B(P.HeroStroke);
+        return card;
+    }
 }

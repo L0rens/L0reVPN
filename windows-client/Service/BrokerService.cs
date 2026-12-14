@@ -149,9 +149,15 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
     private async Task CreateTunnelAsync(ClientLease lease, string key, CancellationToken ct)
     {
         // Leave room for AWG encapsulation on links where large TLS records stall.
-        var config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: lease.Amnezia is null ? 1376 : 1280);
+        var mtu = lease.Amnezia is null ? 1376 : 1280;
+        var config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: mtu);
         await RemoveTunnelAsync(ct);
         expiresAt = lease.LeaseExpiresAt;
+        // Kill-switch: with a host route to the server outside the tunnel, the tunnel can take 0.0.0.0/0 and
+        // the AmneziaWG service blocks everything that does not go through it. Without the pinned route the
+        // encrypted packets would loop back into the tunnel, so fall back to routing around the server.
+        if (lease.Amnezia is not null && await PinServerRouteAsync(lease, ct))
+            config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: mtu, excludeServer: false);
         if (lease.Amnezia is not null)
         {
             if (!HasAmneziaRuntime) throw new IOException("amneziawg_runtime_missing");
@@ -306,6 +312,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             File.Delete(AmneziaConfigPath);
             amneziaInstalled = false;
         }
+        await UnpinServerRouteAsync(ct);
         // A protected configuration can survive a crash before the service starts.
         if (wasInstalled || File.Exists(ConfigPath))
         {
@@ -347,6 +354,48 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             try { await RunExecutableAsync(netsh, command, ct); }
             catch (IOException) { logger.LogWarning("netsh {Command} failed while setting tunnel DNS", string.Join(' ', command)); }
         }
+    }
+
+    private string? pinnedServer;
+
+    private static string PowerShell => Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+
+    /// <summary>Adds a temporary (ActiveStore) /32 route to the server through the current physical gateway.</summary>
+    private async Task<bool> PinServerRouteAsync(ClientLease lease, CancellationToken ct)
+    {
+        if (WireContract.EndpointAddress(lease.Endpoint) is not { } server) return false;
+        var ip = server.ToString();
+        var script = $$"""
+            $ErrorActionPreference = 'Stop'
+            $route = Find-NetRoute -RemoteIPAddress '{{ip}}' | Where-Object { $_.NextHop } | Select-Object -First 1
+            if (-not $route -or $route.InterfaceAlias -eq '{{WireContract.InterfaceName}}') { exit 3 }
+            Remove-NetRoute -DestinationPrefix '{{ip}}/32' -Confirm:$false -ErrorAction SilentlyContinue
+            New-NetRoute -DestinationPrefix '{{ip}}/32' -InterfaceIndex $route.InterfaceIndex -NextHop $route.NextHop -RouteMetric 1 -PolicyStore ActiveStore | Out-Null
+            """;
+        try
+        {
+            await RunExecutableAsync(PowerShell, ["-NoProfile", "-NonInteractive", "-Command", script], ct, TimeSpan.FromSeconds(20));
+            pinnedServer = ip;
+            return true;
+        }
+        catch (IOException)
+        {
+            logger.LogWarning("Could not pin a route to {Server}; the tunnel runs without the kill-switch", ip);
+            return false;
+        }
+    }
+
+    private async Task UnpinServerRouteAsync(CancellationToken ct)
+    {
+        if (pinnedServer is not { } ip) return;
+        pinnedServer = null;
+        try
+        {
+            await RunExecutableAsync(PowerShell, ["-NoProfile", "-NonInteractive", "-Command",
+                $"Remove-NetRoute -DestinationPrefix '{ip}/32' -Confirm:$false -ErrorAction SilentlyContinue"], ct,
+                TimeSpan.FromSeconds(20));
+        }
+        catch (IOException) { logger.LogWarning("Could not remove the pinned route to {Server}", ip); }
     }
 
     private Task<string> RunAsync(string binary, string[] args, CancellationToken ct) =>

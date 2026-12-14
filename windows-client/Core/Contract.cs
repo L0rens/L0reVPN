@@ -103,7 +103,10 @@ public static class WireContract
             throw new FormatException("invalid_lease");
     }
 
-    public static string Config(ClientLease lease, string privateKey, bool useLiteralSslipAddress = false, int? mtu = null)
+    /// <param name="excludeServer">Route everything except the server through the tunnel. Needed when the
+    /// server has no pinned host route outside the tunnel; it also turns off the AmneziaWG kill-switch.</param>
+    public static string Config(ClientLease lease, string privateKey, bool useLiteralSslipAddress = false, int? mtu = null,
+        bool excludeServer = true)
     {
         ValidateExpiry(lease.LeaseExpiresAt);
         if (!ValidKey(privateKey) || !ValidKey(lease.ServerPublicKey) || !ValidEndpoint(lease.Endpoint) ||
@@ -125,7 +128,7 @@ public static class WireContract
             [Peer]
             PublicKey = {lease.ServerPublicKey}
             Endpoint = {endpoint}
-            AllowedIPs = {AllowedIpsExcluding(endpoint)}
+            AllowedIPs = {(excludeServer ? AllowedIpsExcluding(endpoint) : "0.0.0.0/0, ::/0")}
             PersistentKeepalive = 25
 
             """;
@@ -154,6 +157,15 @@ public static class WireContract
         }
         prefixes.Add("::/0");
         return string.Join(", ", prefixes);
+    }
+
+    /// <summary>The IPv4 address of the server in a literal endpoint, or null for host names and IPv6.</summary>
+    public static IPAddress? EndpointAddress(string endpoint)
+    {
+        var literal = LiteralSslipEndpoint(endpoint);
+        var colon = literal.LastIndexOf(':');
+        return colon > 0 && IPAddress.TryParse(literal[..colon], out var address) &&
+               address.AddressFamily == AddressFamily.InterNetwork ? address : null;
     }
 
     internal static string LiteralSslipEndpoint(string endpoint)
