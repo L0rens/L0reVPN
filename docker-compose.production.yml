@@ -25,6 +25,8 @@ services:
     volumes:
       - "${VPN_AGENTS_FILE:-/etc/vipvpn/agents.json}:/etc/vipvpn/agents.json:ro"
       - "${VPN_AGENT_RUN_DIR:-/run/vipvpn}:/run/vipvpn:ro"
+      # Copies of the app updates from GitHub, served to clients that cannot reach GitHub.
+      - updates:/var/lib/lorevpn-updates
     depends_on:
       db:
         condition: service_healthy
@@ -59,4 +61,5 @@ services:
 volumes:
   db_data:
   caddy_data:
+  updates:
   caddy_config:

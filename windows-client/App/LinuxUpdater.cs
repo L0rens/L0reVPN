@@ -18,13 +18,16 @@ internal sealed class LinuxUpdater
     private static readonly Uri Source = new(WindowsUpdater.BuildValue("L0reVpn.LinuxUpdateUrl") is { Length: > 0 } url
         ? url.TrimEnd('/') + "/" : DefaultSource);
 
-    public async Task<WindowsUpdater.Release?> CheckAsync(CancellationToken ct)
+    private readonly UpdateFeed feed = new("linux", Source);
+
+    public Task<WindowsUpdater.Release?> CheckAsync(CancellationToken ct)
     {
-        if (!WindowsUpdater.Enabled) return null;
-        var manifest = await WindowsUpdater.FetchAsync(WindowsUpdater.Http, ManifestName, 16 * 1024, ct, true, Source)
-            .ConfigureAwait(false);
-        var release = WindowsUpdater.VerifyRelease(manifest, WindowsUpdater.CurrentVersion, WindowsUpdater.PublicKeyBytes);
-        return release is { Size: > PackageLimit } ? throw new InvalidDataException("Update exceeds size limit.") : release;
+        if (!WindowsUpdater.Enabled) return Task.FromResult<WindowsUpdater.Release?>(null);
+        return feed.CheckAsync(ManifestName, manifest =>
+        {
+            var release = WindowsUpdater.VerifyRelease(manifest, WindowsUpdater.CurrentVersion, WindowsUpdater.PublicKeyBytes);
+            return release is { Size: > PackageLimit } ? throw new InvalidDataException("Update exceeds size limit.") : release;
+        }, ct);
     }
 
     /// <summary>Downloads, verifies and unpacks the package; returns the path of its install.sh.</summary>
@@ -41,8 +44,8 @@ internal sealed class LinuxUpdater
             long downloaded = 0;
             foreach (var part in release.Parts)
             {
-                var chunk = await WindowsUpdater.FetchAsync(WindowsUpdater.Http, part,
-                    (int)Math.Min(int.MaxValue, release.Size - downloaded), ct, false, Source).ConfigureAwait(false);
+                var chunk = await feed.PartAsync(part, (int)Math.Min(int.MaxValue, release.Size - downloaded), ct)
+                    .ConfigureAwait(false);
                 await output.WriteAsync(chunk, ct).ConfigureAwait(false);
                 downloaded += chunk.Length;
                 progress.Report((int)(100 * downloaded / release.Size));

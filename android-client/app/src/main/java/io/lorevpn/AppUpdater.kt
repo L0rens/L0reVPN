@@ -7,11 +7,15 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
@@ -30,7 +34,8 @@ internal data class AppRelease(
 internal class UpdateRejected(message: String) : IOException(message)
 
 /**
- * Self-update from the "android-latest" GitHub release. CI publishes android-update.json, signed with the
+ * Self-update. Sources in order: the mirror on our own API server (reachable in Russia directly or through
+ * the relay, GitHub is blocked there), then the "android-latest" GitHub release. CI publishes android-update.json, signed with the
  * same ECDSA P-256 key as the desktop manifests, and the APK split into parts. The APK is checked against
  * the signed size and SHA-256 before Android's installer is opened; Android itself also refuses an APK
  * signed with a different key than the installed app.
@@ -45,12 +50,45 @@ internal class AppUpdater(private val context: Context) {
         .followSslRedirects(false)
         .build()
 
+    private val sources: MutableList<Pair<String, OkHttpClient>> = mutableListOf<Pair<String, OkHttpClient>>().apply {
+        apiOrigin(BuildConfig.API_URL)?.let { api -> add(api.toString() + "updates/android/" to mirrorClient(api.host)) }
+        add(source to client)
+    }
+
+    private fun mirrorClient(host: String): OkHttpClient {
+        val builder = client.newBuilder().followRedirects(false)
+        if (BuildConfig.API_RELAY_IP.isNotBlank()) {
+            val relay = InetAddress.getByName(BuildConfig.API_RELAY_IP)
+            builder.dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    if (hostname != host) return Dns.SYSTEM.lookup(hostname)
+                    val resolved = try { Dns.SYSTEM.lookup(hostname) } catch (_: UnknownHostException) { emptyList() }
+                    return (resolved.take(1) + relay + resolved.drop(1)).distinct()
+                }
+            })
+        }
+        return builder.build()
+    }
+
     val enabled get() = BuildConfig.UPDATE_PUBLIC_KEY.isNotBlank() && source.startsWith("https://")
 
     suspend fun check(): AppRelease? = withContext(Dispatchers.IO) {
         if (!enabled) return@withContext null
-        val manifest = fetch("android-update.json", MANIFEST_LIMIT.toLong())
-        verify(manifest, BuildConfig.VERSION_CODE, BuildConfig.UPDATE_PUBLIC_KEY)
+        var last: Exception = IOException("No update source")
+        for (candidate in sources.toList()) {
+            try {
+                val manifest = fetch(candidate, "android-update.json", MANIFEST_LIMIT.toLong())
+                val release = verify(manifest, BuildConfig.VERSION_CODE, BuildConfig.UPDATE_PUBLIC_KEY)
+                sources.remove(candidate)
+                sources.add(0, candidate)
+                return@withContext release
+            } catch (failure: Exception) {
+                if (failure !is IOException && failure !is org.json.JSONException && failure !is IllegalArgumentException &&
+                    failure !is java.security.GeneralSecurityException) throw failure
+                last = failure
+            }
+        }
+        throw last
     }
 
     suspend fun download(release: AppRelease, progress: (Int) -> Unit): File = withContext(Dispatchers.IO) {
@@ -60,22 +98,10 @@ internal class AppUpdater(private val context: Context) {
         var downloaded = 0L
         apk.outputStream().use { output ->
             for (part in release.parts) {
-                val request = Request.Builder().url(source + part).build()
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                    val body = response.body ?: throw IOException("Empty update part")
-                    body.byteStream().use { input ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            downloaded += count
-                            if (downloaded > release.size) throw UpdateRejected("Update is larger than signed")
-                            output.write(buffer, 0, count)
-                            digest.update(buffer, 0, count)
-                        }
-                    }
-                }
+                val chunk = fetchPart(part, release.size - downloaded)
+                downloaded += chunk.size
+                output.write(chunk)
+                digest.update(chunk)
                 progress((100 * downloaded / release.size).toInt())
             }
         }
@@ -101,21 +127,39 @@ internal class AppUpdater(private val context: Context) {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
-    private fun fetch(name: String, limit: Long): ByteArray {
-        client.newCall(Request.Builder().url(source + name).build()).execute().use { response ->
+    /** One part from the preferred source; another source is tried when it fails (parts are at most 32 MB). */
+    private fun fetchPart(name: String, remaining: Long): ByteArray {
+        var last: IOException = IOException("No update source")
+        for (candidate in sources.toList()) {
+            try {
+                return fetch(candidate, name, remaining, "Update is larger than signed")
+            } catch (rejected: UpdateRejected) {
+                throw rejected
+            } catch (failure: IOException) {
+                last = failure
+            }
+        }
+        throw last
+    }
+
+    private fun fetch(from: Pair<String, OkHttpClient>, name: String, limit: Long,
+                      tooLarge: String = "Manifest is too large"): ByteArray {
+        val (base, http) = from
+        http.newCall(Request.Builder().url(base + name).build()).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            val body = response.body ?: throw IOException("Empty manifest")
-            if (body.contentLength() > limit) throw UpdateRejected("Manifest is too large")
-            val output = java.io.ByteArrayOutputStream()
+            val body = response.body ?: throw IOException("Empty response")
+            if (body.contentLength() > limit) throw UpdateRejected(tooLarge)
+            val output = ByteArrayOutputStream()
             body.byteStream().use { input ->
-                val buffer = ByteArray(4096)
+                val buffer = ByteArray(64 * 1024)
                 while (true) {
                     val count = input.read(buffer)
                     if (count < 0) break
                     output.write(buffer, 0, count)
-                    if (output.size() > limit) throw UpdateRejected("Manifest is too large")
+                    if (output.size() > limit) throw UpdateRejected(tooLarge)
                 }
             }
+            if (output.size() == 0) throw IOException("Empty response")
             return output.toByteArray()
         }
     }

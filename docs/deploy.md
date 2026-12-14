@@ -106,3 +106,19 @@ umask 077
 docker compose --env-file .env.production -f docker-compose.production.yml exec -T db \
   sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > lorevpn.dump
 ```
+
+## Зеркало обновлений
+
+GitHub заблокирован в России, поэтому API-сервер сам копирует последние релизы
+(Windows, Linux, Android) с GitHub каждые 10 минут и раздаёт их по адресу
+`https://<VPN_API_HOST>/api/updates/<windows|linux|android>/<файл>`. Клиенты
+сначала берут обновления оттуда (напрямую или через relay), GitHub — запасной
+источник. Сервер не обязан быть доверенным: клиент проверяет ECDSA-подпись
+манифеста и SHA-256 частей. Файлы лежат в томе `updates`. Переменные
+(необязательные): `UPDATE_MIRROR=0` — выключить, `UPDATE_MIRROR_INTERVAL` —
+период в секундах, `UPDATE_SOURCE` — адрес релизов. Проверка:
+
+```sh
+curl -fsS https://<VPN_API_HOST>/api/updates/windows/windows-update.json | head -c 200
+docker compose --env-file .env.production -f docker-compose.production.yml logs backend | grep -i mirror
+```

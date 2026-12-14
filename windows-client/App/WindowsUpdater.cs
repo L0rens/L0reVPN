@@ -79,12 +79,14 @@ internal sealed class WindowsUpdater
     internal static Version CurrentVersion => Assembly.GetExecutingAssembly().GetName().Version!;
     internal static string BuildValue(string key) => BuildSetting(key);
 
+    private readonly UpdateFeed feed = new("windows", Source);
+
     public async Task<Release?> CheckAsync(CancellationToken ct)
     {
         if (!Enabled) return null;
-        var buffer = await FetchAsync(Http, "windows-update.json", ManifestLimit, ct, true).ConfigureAwait(false);
         var current = Assembly.GetExecutingAssembly().GetName().Version!;
-        return VerifyRelease(buffer, current, Convert.FromBase64String(PublicKey));
+        return await feed.CheckAsync("windows-update.json",
+            manifest => VerifyRelease(manifest, current, Convert.FromBase64String(PublicKey)), ct).ConfigureAwait(false);
     }
 
     internal static Release? VerifyRelease(ReadOnlySpan<byte> manifest, Version current, byte[] publicKey)
@@ -128,7 +130,7 @@ internal sealed class WindowsUpdater
             long downloaded = 0;
             foreach (var part in release.Parts)
             {
-                var chunk = await FetchAsync(Http, part, (int)(release.Size - downloaded), ct).ConfigureAwait(false);
+                var chunk = await feed.PartAsync(part, (int)(release.Size - downloaded), ct).ConfigureAwait(false);
                 await output.WriteAsync(chunk, ct).ConfigureAwait(false);
                 downloaded += chunk.Length;
                 progress.Report((int)(100 * downloaded / release.Size));
@@ -152,3 +154,72 @@ internal sealed class WindowsUpdater
         }
     }
 }
+
+/// <summary>
+/// Where updates come from: first the mirror on our own API server (reachable in Russia directly or through
+/// the relay), then GitHub, which is blocked there. Whatever the source, the client accepts only a manifest
+/// with a valid signature and parts that match its SHA-256.
+/// </summary>
+internal sealed class UpdateFeed
+{
+    private static readonly Lazy<HttpClient?> MirrorClient = new(() =>
+    {
+        var origin = !string.IsNullOrWhiteSpace(Settings.ConfiguredOrigin) ? Settings.ConfiguredOrigin : Settings.Origin;
+        if (LoreVpn.Core.VpnApi.ParseOrigin(origin) is null) return null;
+        var client = ApiTransport.CreateClient(origin, Settings.ConfiguredRelayIp);
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        return client;
+    });
+    private readonly List<(Uri Base, HttpClient Client)> sources = [];
+
+    public UpdateFeed(string channel, Uri github)
+    {
+        var origin = !string.IsNullOrWhiteSpace(Settings.ConfiguredOrigin) ? Settings.ConfiguredOrigin : Settings.Origin;
+        if (LoreVpn.Core.VpnApi.ParseOrigin(origin) is { } api && MirrorClient.Value is { } mirror)
+            sources.Add((new Uri(api, $"updates/{channel}/"), mirror));
+        sources.Add((github, WindowsUpdater.Http));
+    }
+
+    internal UpdateFeed(params (Uri Base, HttpClient Client)[] sources) => this.sources.AddRange(sources);
+
+    internal IReadOnlyList<Uri> Sources => sources.Select(source => source.Base).ToList();
+
+    private static bool Recoverable(Exception problem, CancellationToken ct) => !ct.IsCancellationRequested &&
+        problem is HttpRequestException or IOException or OperationCanceledException or InvalidDataException
+            or JsonException or FormatException or CryptographicException;
+
+    /// <summary>Takes the first source with a valid manifest and prefers it for the download.</summary>
+    public async Task<T> CheckAsync<T>(string manifest, Func<byte[], T> verify, CancellationToken ct)
+    {
+        Exception? last = null;
+        foreach (var source in sources.ToList())
+        {
+            try
+            {
+                var data = await WindowsUpdater.FetchAsync(source.Client, manifest, 16 * 1024, ct, true, source.Base)
+                    .ConfigureAwait(false);
+                var result = verify(data);
+                sources.Remove(source);
+                sources.Insert(0, source);
+                return result;
+            }
+            catch (Exception problem) when (Recoverable(problem, ct)) { last = problem; }
+        }
+        ct.ThrowIfCancellationRequested();
+        throw last ?? new HttpRequestException("no_update_source");
+    }
+
+    /// <summary>Downloads one part, switching to the next source when the preferred one fails.</summary>
+    public async Task<byte[]> PartAsync(string part, int limit, CancellationToken ct)
+    {
+        Exception? last = null;
+        foreach (var source in sources.ToList())
+        {
+            try { return await WindowsUpdater.FetchAsync(source.Client, part, limit, ct, false, source.Base).ConfigureAwait(false); }
+            catch (Exception problem) when (Recoverable(problem, ct) && problem is not InvalidDataException) { last = problem; }
+        }
+        ct.ThrowIfCancellationRequested();
+        throw last ?? new HttpRequestException("no_update_source");
+    }
+}
+
