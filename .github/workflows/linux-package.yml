@@ -1,0 +1,113 @@
+name: Linux package
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'windows-client/App/**'
+      - 'windows-client/Core/**'
+      - 'linux-client/**'
+      - 'assets/client/**'
+      - 'tools/sign-update.sh'
+      - '.github/workflows/linux-package.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linux-package
+  cancel-in-progress: false
+
+env:
+  VPN_API_URL: https://dac3bd1e7d9350b4.c30.vm.mydomain.zone/api
+  AWG_TOOLS_VERSION: v3.1.20260812
+  AWG_GO_VERSION: v3.1.20261116
+
+jobs:
+  build:
+    # Built on the oldest supported Ubuntu so the awg binary runs on older glibc too.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Read version
+        id: version
+        run: |
+          version=$(sed -n 's|.*<Version>\(.*\)</Version>.*|\1|p' windows-client/App/LoreVpn.App.csproj | head -n1)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Load the update signing key
+        id: signing
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::warning::Secret UPDATE_SIGNING_KEY is not set: this build will not update itself."
+            echo "public_key=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update-key.pem"
+          echo "public_key=$(openssl pkey -in "$RUNNER_TEMP/update-key.pem" -pubout -outform DER | base64 -w0)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the broker
+        working-directory: linux-client/broker
+        run: CGO_ENABLED=0 go build -trimpath -o ../publish/lorevpn-broker .
+
+      - name: Build AmneziaWG tools
+        run: |
+          git clone -q --depth 1 --branch "$AWG_TOOLS_VERSION" https://github.com/amnezia-vpn/amneziawg-tools.git "$RUNNER_TEMP/awg-tools"
+          make -C "$RUNNER_TEMP/awg-tools/src" -j"$(nproc)"
+          GOBIN="$RUNNER_TEMP/gobin" CGO_ENABLED=0 go install -trimpath "github.com/amnezia-vpn/amneziawg-go/v3@$AWG_GO_VERSION"
+          install -d linux-client/publish/awg
+          install -m 0755 "$RUNNER_TEMP/awg-tools/src/wg" linux-client/publish/awg/awg
+          install -m 0755 "$RUNNER_TEMP/awg-tools/src/wg-quick/linux.bash" linux-client/publish/awg/awg-quick
+          install -m 0755 "$RUNNER_TEMP/gobin/amneziawg-go" linux-client/publish/awg/amneziawg-go
+          linux-client/publish/awg/awg --version
+
+      - name: Publish the desktop app
+        run: >
+          dotnet publish windows-client/App/LoreVpn.App.csproj -c Release -r linux-x64 --self-contained true
+          -p:VpnApiUrl=${{ env.VPN_API_URL }}
+          -p:UpdatePublicKey=${{ steps.signing.outputs.public_key }}
+          -o linux-client/publish/app
+
+      - name: Pack L0reVPN-Linux-x64.tar.gz
+        run: |
+          package=dist/L0reVPN-Linux-x64
+          mkdir -p "$package"
+          cp -r linux-client/install.sh linux-client/uninstall.sh linux-client/fix-broker-access.sh \
+              linux-client/systemd linux-client/publish "$package/"
+          tar -czf L0reVPN-Linux-x64.tar.gz -C dist L0reVPN-Linux-x64
+          ls -la L0reVPN-Linux-x64.tar.gz
+
+      - name: Sign the update manifest
+        if: steps.signing.outputs.public_key != ''
+        env:
+          UPDATE_KEY_FILE: ${{ runner.temp }}/update-key.pem
+        run: |
+          bash tools/sign-update.sh L0reVPN-Linux-x64.tar.gz "${{ steps.version.outputs.version }}" linux-update.json update
+          rm -f "$UPDATE_KEY_FILE"
+
+      - name: Publish release linux-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          files=(L0reVPN-Linux-x64.tar.gz)
+          [ -d update ] && files+=(update/*)
+          gh release delete linux-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create linux-latest "${files[@]}" --target "$GITHUB_SHA" --latest=false \
+              --title "L0reVPN Linux $VERSION" \
+              --notes "Установка: tar xzf L0reVPN-Linux-x64.tar.gz && cd L0reVPN-Linux-x64 && sudo ./install.sh \"\$USER\". Дальше клиент обновляется сам."

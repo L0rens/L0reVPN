@@ -109,7 +109,7 @@ internal sealed class LoreApp : Application
         desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         if (desktop.Args?.Contains("--background") == true)
             window.Opened += async (_, _) => await window.HideToTrayAsync();
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
         {
             async void CheckUpdate(object? sender, EventArgs args)
             {

@@ -19,7 +19,7 @@ internal sealed class WindowsUpdater
     private const long InstallerLimit = 192L * 1024 * 1024;
     private static readonly Regex PartName = new(@"\A[a-z0-9][a-z0-9-]{0,80}\.bin\z", RegexOptions.CultureInvariant);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private static readonly HttpClient Http = new(new HttpClientHandler
+    internal static readonly HttpClient Http = new(new HttpClientHandler
     {
         // GitHub answers release downloads with a redirect to its file storage. The content is still
         // verified: the manifest by its ECDSA signature, the installer by the signed SHA-256.
@@ -32,7 +32,7 @@ internal sealed class WindowsUpdater
     private sealed record SignedRelease(string Payload, string Signature);
 
     internal static async Task<byte[]> FetchAsync(HttpClient client, string part, int limit,
-        CancellationToken ct, bool manifest = false)
+        CancellationToken ct, bool manifest = false, Uri? source = null)
     {
         for (int attempt = 0; ; attempt++)
         {
@@ -41,7 +41,7 @@ internal sealed class WindowsUpdater
             timeout.CancelAfter(TimeSpan.FromSeconds(manifest ? 8 : 120));
             try
             {
-                using var response = await client.GetAsync(new Uri(Source, part),
+                using var response = await client.GetAsync(new Uri(source ?? Source, part),
                     HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
                 var expected = response.Content.Headers.ContentLength;
@@ -75,6 +75,9 @@ internal sealed class WindowsUpdater
 
     /// <summary>Builds without an update key (local builds) never update themselves.</summary>
     public static bool Enabled => PublicKey.Length > 0;
+    internal static byte[] PublicKeyBytes => Convert.FromBase64String(PublicKey);
+    internal static Version CurrentVersion => Assembly.GetExecutingAssembly().GetName().Version!;
+    internal static string BuildValue(string key) => BuildSetting(key);
 
     public async Task<Release?> CheckAsync(CancellationToken ct)
     {

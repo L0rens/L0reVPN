@@ -53,6 +53,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,6 +70,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val controller get() = (application as VpnApp).controller
@@ -126,6 +129,7 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
             controller.refresh()
         }
     }
+    UpdatePrompt()
     BackHandler(enabled = screen == "author") { screen = "settings" }
     if (legal != null) AlertDialog(
         onDismissRequest = { legal = null },
@@ -359,4 +363,58 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
             }
         }
     }
+}
+
+/** Checks for a new APK at start and every 6 hours; downloading and installing need one tap each. */
+@Composable
+private fun UpdatePrompt() {
+    val context = LocalContext.current
+    val updater = remember { AppUpdater(context.applicationContext) }
+    val scope = rememberCoroutineScope()
+    var release by remember { mutableStateOf<AppRelease?>(null) }
+    var postponed by rememberSaveable { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!updater.enabled) return@LaunchedEffect
+        while (true) {
+            runCatching { updater.check() }.onSuccess { if (it != null) release = it }
+            delay(6 * 60 * 60 * 1000L)
+        }
+    }
+    val pending = release ?: return
+    if (pending.version == postponed) return
+    AlertDialog(
+        onDismissRequest = { if (!busy) postponed = pending.version },
+        title = { Text("Обновление L0reVPN") },
+        text = { Text(status ?: "Доступна версия ${pending.version}. Скачать и установить?") },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = {
+                if (!updater.canInstall()) {
+                    status = "Разреши L0reVPN устанавливать приложения, вернись и нажми «Обновить» ещё раз."
+                    context.startActivity(updater.allowInstallsIntent())
+                    return@TextButton
+                }
+                busy = true
+                status = "Скачиваю обновление…"
+                scope.launch {
+                    try {
+                        val apk = updater.download(pending) { percent -> status = "Загружено $percent %" }
+                        status = null
+                        postponed = pending.version
+                        context.startActivity(updater.installIntent(apk))
+                    } catch (failure: UpdateRejected) {
+                        status = "Проверка подлинности не пройдена. Установка отменена."
+                    } catch (failure: java.io.IOException) {
+                        status = "Не удалось скачать обновление. Проверь интернет и повтори."
+                    } finally {
+                        busy = false
+                    }
+                }
+            }) { Text("Обновить") }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = { postponed = pending.version }) { Text("Позже") }
+        },
+    )
 }

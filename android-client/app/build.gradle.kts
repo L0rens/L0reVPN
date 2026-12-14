@@ -61,11 +61,36 @@ android {
         applicationId = "io.lorevpn"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.1.6"
+        versionCode = 8
+        versionName = "0.1.7"
         buildConfigField("String", "API_URL", quoted(providers.gradleProperty("vpnApiUrl").orElse("").get()))
         buildConfigField("String", "API_RELAY_IP", quoted(providers.gradleProperty("vpnApiRelayIp").orElse("").get()))
+        // Self-update: base64 SubjectPublicKeyInfo of the manifest signing key (set by CI) and the release URL.
+        buildConfigField("String", "UPDATE_PUBLIC_KEY", quoted(providers.gradleProperty("updatePublicKey").orElse("").get()))
+        buildConfigField("String", "UPDATE_URL", quoted(providers.gradleProperty("updateUrl")
+            .orElse("https://github.com/L0rens/L0reVPN/releases/download/android-latest/").get()))
     }
+    // Release builds are signed with the PKCS#12 keystore from CI. Every update must use the same key,
+    // otherwise Android refuses to install it over the existing app.
+    val releaseKeystore = providers.environmentVariable("ANDROID_KEYSTORE_FILE")
+    signingConfigs {
+        create("release") {
+            if (releaseKeystore.isPresent) {
+                storeFile = file(releaseKeystore.get())
+                storeType = "pkcs12"
+                storePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").get()
+                keyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orElse("lorevpn").get()
+                keyPassword = storePassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            if (releaseKeystore.isPresent) signingConfig = signingConfigs.getByName("release")
+        }
+    }
+    lint { checkReleaseBuilds = false }
     buildFeatures { compose = true; buildConfig = true }
     // Keep the universal APK small by letting Android extract the aligned native libraries.
     packaging { jniLibs.useLegacyPackaging = true }
@@ -86,6 +111,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.annotation:annotation:1.9.1")
+    implementation("androidx.core:core:1.13.1")
     implementation("androidx.collection:collection:1.5.0")
     compileOnly("com.google.code.findbugs:jsr305:3.0.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

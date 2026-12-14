@@ -151,9 +151,11 @@ internal sealed class MainWindow : Window
 
     private async Task CheckWindowsUpdateOnceAsync()
     {
+        var linux = OperatingSystem.IsLinux();
         var updater = new WindowsUpdater();
+        var linuxUpdater = new LinuxUpdater();
         WindowsUpdater.Release? release;
-        try { release = await updater.CheckAsync(lifetime.Token); }
+        try { release = linux ? await linuxUpdater.CheckAsync(lifetime.Token) : await updater.CheckAsync(lifetime.Token); }
         catch (Exception problem) when (problem is HttpRequestException or IOException or
             OperationCanceledException or InvalidDataException or FormatException or System.Text.Json.JsonException or
             System.Security.Cryptography.CryptographicException)
@@ -167,7 +169,9 @@ internal sealed class MainWindow : Window
         var dialog = Dialog("Обновление L0reVPN");
         dialog.Height = 275;
         var body = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
-        var status = Label($"Доступна версия {release.Version}. Для установки Windows запросит права администратора.", 15, TextColor);
+        var status = Label(linux
+            ? $"Доступна версия {release.Version}. Для установки система спросит пароль администратора, VPN переподключится."
+            : $"Доступна версия {release.Version}. Для установки Windows запросит права администратора.", 15, TextColor);
         using var download = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         dialog.Closed += (_, _) => download.Cancel();
         var install = new Button { Content = "Скачать обновление", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -177,8 +181,20 @@ internal sealed class MainWindow : Window
             status.Text = "Скачиваю обновление…";
             try
             {
-                await updater.DownloadAndLaunchAsync(release,
-                    new Progress<int>(percent => status.Text = $"Загружено {percent} %"), download.Token);
+                var progress = new Progress<int>(percent => status.Text = $"Загружено {percent} %");
+                if (linux)
+                {
+                    var script = await linuxUpdater.DownloadAsync(release, progress, download.Token);
+                    status.Text = "Устанавливаю… Введи пароль администратора в системном окне.";
+                    await linuxUpdater.InstallAsync(script, download.Token);
+                    dialog.Close();
+                    LinuxUpdater.RelaunchAfterExit();
+                    await ShutdownAsync();
+                    (Application.Current?.ApplicationLifetime as
+                        Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.Shutdown();
+                    return;
+                }
+                await updater.DownloadAndLaunchAsync(release, progress, download.Token);
                 dialog.Close();
             }
             catch (Exception problem) when (problem is HttpRequestException or IOException or OperationCanceledException or
@@ -189,10 +205,13 @@ internal sealed class MainWindow : Window
                 status.Text = problem switch
                 {
                     InvalidDataException => "Проверка целостности не пройдена. Установка отменена.",
+                    OperationCanceledException when linux => "Установка отменена: пароль администратора не введён.",
                     OperationCanceledException => "Сервер обновлений не ответил вовремя. Повтори загрузку.",
+                    FileNotFoundException => "Не найден pkexec. Обнови вручную: скачай L0reVPN-Linux-x64.tar.gz и запусти sudo ./install.sh $USER.",
                     HttpRequestException e when e.StatusCode != null => $"Сервер обновлений вернул HTTP {(int)e.StatusCode}.",
                     HttpRequestException => "Не удалось подключиться к серверу обновлений.",
-                    UnauthorizedAccessException => "Windows запретила запись в папку обновлений.",
+                    IOException when linux => $"Установка не удалась: {problem.Message}",
+                    UnauthorizedAccessException => "Система запретила запись в папку обновлений.",
                     System.ComponentModel.Win32Exception e => $"Windows не запустила установщик. Код {e.NativeErrorCode}.",
                     _ => $"Не удалось получить или сохранить обновление. Код 0x{problem.HResult:X8}."
                 };

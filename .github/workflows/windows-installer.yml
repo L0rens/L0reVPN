@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'windows-client/**'
+      - 'tools/sign-update.sh'
       - 'assets/client/**'
       - '.github/workflows/windows-installer.yml'
   workflow_dispatch:
@@ -96,20 +97,10 @@ jobs:
       - name: Sign the update manifest
         if: steps.signing.outputs.public_key != ''
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          UPDATE_KEY_FILE: ${{ runner.temp }}/update-key.pem
         run: |
-          rm -rf update && mkdir update
-          # Parts keep every download small; the app joins them and checks the signed SHA-256.
-          split -b 32M -d -a 2 --additional-suffix=.bin L0reVPN-Setup.exe update/setup-part-
-          parts=$(cd update && ls setup-part-*.bin | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
-          size=$(stat -c %s L0reVPN-Setup.exe)
-          sha=$(sha256sum L0reVPN-Setup.exe | cut -d' ' -f1)
-          printf '{"version":"%s","size":%s,"sha256":"%s","parts":%s}' "$VERSION" "$size" "$sha" "$parts" > "$RUNNER_TEMP/payload.json"
-          openssl dgst -sha256 -sign "$RUNNER_TEMP/update-key.pem" -out "$RUNNER_TEMP/payload.sig" "$RUNNER_TEMP/payload.json"
-          printf '{"payload":"%s","signature":"%s"}' \
-            "$(base64 -w0 "$RUNNER_TEMP/payload.json")" "$(base64 -w0 "$RUNNER_TEMP/payload.sig")" > update/windows-update.json
-          cat "$RUNNER_TEMP/payload.json"; echo; ls -la update
-          rm -f "$RUNNER_TEMP/update-key.pem"
+          bash ../tools/sign-update.sh L0reVPN-Setup.exe "${{ steps.version.outputs.version }}" windows-update.json update
+          rm -f "$UPDATE_KEY_FILE"
 
       - uses: actions/upload-artifact@v4
         with:
