@@ -79,6 +79,25 @@ jobs:
       - name: Build AmneziaWG runtime
         run: bash awg/build-runtime.sh publish/service/awg-runtime
 
+      # Per-program split tunnelling: Mullvad's Microsoft-signed split tunnel driver 1.3.1 (GPL-3.0,
+      # source https://github.com/mullvad/win-split-tunnel), pinned by commit and SHA-256.
+      - name: Fetch the split tunnel driver
+        run: |
+          base=https://raw.githubusercontent.com/mullvad/mullvadvpn-app-binaries/aa4180585db14327669f7ebe1af7f7a2d17e15ba/x86_64-pc-windows-msvc/split-tunnel
+          mkdir -p publish/service/split-tunnel
+          cd publish/service/split-tunnel
+          for file in mullvad-split-tunnel.sys mullvad-split-tunnel.inf mullvad-split-tunnel.cat; do
+            curl -fsSL --retry 3 -o "$file" "$base/$file"
+          done
+          curl -fsSL --retry 3 -o LICENSE-GPL.md \
+            https://raw.githubusercontent.com/mullvad/win-split-tunnel/master/LICENSE-GPL.md
+          printf '%s\n' \
+            'b5c6d9a1c5b467dd82cb4fdb78aaa5314cb8df945088b4457d95d14c03061654  mullvad-split-tunnel.sys' \
+            '03f2d717ce829cad5a322f178b52ecd71587df35a42434b25aa67ba481f5c6a9  mullvad-split-tunnel.inf' \
+            'e66e76ca48b8ff83e466c31504d8d310c49b7790676d12b6d4d7cc2eeaf0a2ba  mullvad-split-tunnel.cat' \
+            | sha256sum -c -
+          printf 'mullvad-split-tunnel.sys: Mullvad split tunnel driver 1.3.1.0, GPL-3.0.\nSource: https://github.com/mullvad/win-split-tunnel\n' > README.txt
+
       - name: Pack payload.zip
         run: |
           rm -f setup/payload.zip

@@ -17,16 +17,16 @@ ExecStart=/usr/local/libexec/lorevpn-broker --driver ${LOREVPN_DRIVER}
 ExecStopPost=/usr/local/libexec/lorevpn-broker --cleanup
 Restart=on-failure
 RestartSec=2
-CapabilityBoundingSet=CAP_NET_ADMIN
+# CAP_SYS_PTRACE reads /proc/PID/exe of the user's programs for per-program split tunnelling.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_PTRACE
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes
-ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 ReadOnlyPaths=/proc/sys
-ReadWritePaths=/run/lorevpn /proc/sys/net/ipv4/conf/all/src_valid_mark
+ReadWritePaths=/run/lorevpn /proc/sys/net/ipv4/conf/all/src_valid_mark /sys/fs/cgroup
 
 [Install]
 WantedBy=multi-user.target

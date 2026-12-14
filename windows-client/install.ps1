@@ -54,6 +54,11 @@ if ($broker) {
     Stop-Service L0reVPNBroker
     $broker.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(30))
 }
+# The split tunnel driver keeps its .sys file open while loaded; unload it so the files can be replaced.
+if (Get-Service L0reVpnSplitTunnel -ErrorAction SilentlyContinue) {
+    sc.exe stop L0reVpnSplitTunnel | Out-Null
+    Start-Sleep -Milliseconds 700
+}
 $acl = [System.Security.AccessControl.DirectorySecurity]::new()
 $acl.SetOwner($administrators)
 $acl.SetAccessRuleProtection($true, $false)

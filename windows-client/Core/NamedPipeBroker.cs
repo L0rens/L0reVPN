@@ -4,13 +4,16 @@ using Microsoft.Win32.SafeHandles;
 
 namespace LoreVpn.Core;
 
-public sealed class NamedPipeBroker : ILocalBroker
+public sealed class NamedPipeBroker : ILocalBroker, IBrokerWarnings
 {
     public const string ServiceName = "L0reVPNBroker";
+    private string? warning;
+
+    public string? TakeWarning() => Interlocked.Exchange(ref warning, null);
 
     public async Task SendAsync(BrokerRequest request, CancellationToken cancellationToken)
     {
-        try { await ExchangeAsync(request, cancellationToken); }
+        try { warning = (await ExchangeAsync(request, cancellationToken)).Warning; }
         catch (Exception failure) when (!cancellationToken.IsCancellationRequested)
         {
             FailureLog.Write(request.Action switch
@@ -23,7 +26,7 @@ public sealed class NamedPipeBroker : ILocalBroker
         }
     }
 
-    private static async Task ExchangeAsync(BrokerRequest request, CancellationToken cancellationToken)
+    private static async Task<BrokerResult> ExchangeAsync(BrokerRequest request, CancellationToken cancellationToken)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -37,6 +40,7 @@ public sealed class NamedPipeBroker : ILocalBroker
             await WireContract.WriteAsync(pipe, request, linked.Token);
             var reply = await WireContract.ReadAsync<BrokerResult>(pipe, linked.Token);
             if (!reply.Ok) throw new IOException(reply.Error ?? "broker_failure");
+            return reply;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

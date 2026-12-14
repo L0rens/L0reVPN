@@ -129,7 +129,9 @@ internal static class ProblemReport
         text.AppendLine($"VIP: {view.Subscription?.Status ?? "—"}" +
             (view.Subscription?.ExpiresAt is { } until ? $" до {until.ToUniversalTime():yyyy-MM-dd HH:mm} UTC" : ""));
         var split = SplitTunnelList.Load().Count;
-        text.AppendLine($"Раздельный туннель: {(split == 0 ? "выключен (kill-switch включён)" : $"{split} исключений (kill-switch выключен)")}");
+        var programs = SplitAppsList.Load().Count;
+        text.AppendLine(split + programs == 0 ? "Раздельный туннель: выключен (kill-switch включён)"
+            : $"Раздельный туннель: {programs} программ, {split} сайтов/адресов (kill-switch выключен)");
         text.AppendLine($"Автопереподключение: {(AutoReconnectSetting.Enabled ? "включено" : "выключено")}");
         text.AppendLine($"Серверы: {string.Join(", ", nodes.Select(node => $"{node.Name}={node.Status}/{node.PingMs?.ToString() ?? "—"}"))}");
         text.AppendLine($"Сеть: {Networks()}");

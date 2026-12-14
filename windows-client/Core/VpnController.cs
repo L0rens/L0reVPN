@@ -27,6 +27,9 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
     /// <summary>Prefixes to route past the tunnel, resolved right before every tunnel start.</summary>
     public Func<CancellationToken, Task<string[]>>? Exclusions { get; set; }
 
+    /// <summary>Full paths of programs whose traffic bypasses the tunnel.</summary>
+    public Func<string[]>? ExcludedApps { get; set; }
+
     internal static TimeSpan RetryDelay(int attempt) =>
         TimeSpan.FromSeconds(Math.Min(120, 10 * Math.Pow(2, Math.Max(0, attempt - 1))));
 
@@ -371,13 +374,17 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 connected = lease;
                 await RecordAsync(lease, "connect_started", ct);
                 var excluded = Exclusions is null ? null : await Exclusions(ct);
-                await broker.SendAsync(new("up", lease, key, Exclusions: excluded is { Length: > 0 } ? excluded : null), ct);
+                var apps = ExcludedApps?.Invoke();
+                await broker.SendAsync(new("up", lease, key, Exclusions: excluded is { Length: > 0 } ? excluded : null,
+                    Apps: apps is { Length: > 0 } ? apps : null), ct);
+                var warning = (broker as IBrokerWarnings)?.TakeWarning();
                 if (createTunnelClient != null) Api().TunnelHttp = createTunnelClient(Api().Origin, lease);
                 await CheckConnectionAsync(lease, ct);
                 desired = server;
                 retries = 0;
+                if (warning is not null) FailureLog.Note(warning.Length <= 40 && warning.All(c => c is >= 'a' and <= 'z' or '_') ? warning : "broker_warning");
                 Publish(current with { Stage = VpnStage.Connected, ConnectedServer = server, ConnectedAt = DateTimeOffset.Now,
-                    RetryAt = null, Message = null });
+                    RetryAt = null, Message = warning is null ? null : WarningText(warning) });
                 StartLatencyProbe(ct);
                 await RecordAsync(lease, "connected", ct);
                 return;
@@ -469,6 +476,14 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         }
         finally { guard.Release(); }
     }
+
+    internal static string WarningText(string code) => code switch
+    {
+        "split_apps_conflict" => "VPN работает, но программы из списка идут через VPN: драйвер раздельного туннеля занят другим VPN (Mullvad или AmneziaVPN).",
+        "split_apps_driver" => "VPN работает, но программы из списка идут через VPN: не удалось запустить драйвер раздельного туннеля.",
+        "split_apps_unsupported" => "VPN работает, но программы из списка идут через VPN: нужны cgroup v2 и nftables.",
+        _ => "VPN работает, но раздельный туннель для программ не включился.",
+    };
 
     private static bool Permanent(ApiFailure failure) =>
         failure.Code is 401 or 403 or 404 or 422 ||

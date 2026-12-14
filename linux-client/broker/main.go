@@ -17,48 +17,64 @@ import (
 type broker struct {
 	mu      sync.Mutex
 	network network
+	apps    *appBypass
 	expiry  time.Time
 }
 
-func (b *broker) apply(ctx context.Context, req request) error {
+func (b *broker) bypass() *appBypass {
+	if b.apps == nil {
+		b.apps = &appBypass{run: b.network.run, runtime: b.network.runtime, cgroups: "/sys/fs/cgroup", proc: "/proc"}
+	}
+	return b.apps
+}
+
+// apply returns a non-fatal warning code next to the error.
+func (b *broker) apply(ctx context.Context, req request) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
 	switch req.Action {
 	case "up":
 		if err := validateTunnel(req.Lease, req.PrivateKey, now); err != nil {
-			return err
+			return "", err
 		}
 		exclusions, err := validExclusions(req.Exclusions)
 		if err != nil {
-			return err
+			return "", err
+		}
+		apps, err := validApps(req.Apps)
+		if err != nil {
+			return "", err
 		}
 		b.expiry = req.Lease.LeaseExpires
 		if err := b.network.up(ctx, req.Lease, req.PrivateKey, exclusions); err != nil {
 			b.expiry = now
 			b.cleanup()
-			return err
+			return "", err
 		}
+		return b.bypass().start(ctx, apps), nil
 	case "renew":
 		if b.expiry.IsZero() || !b.expiry.After(now) || !validExpiry(req.ExpiresAt, now) {
-			return errors.New("invalid renewal")
+			return "", errors.New("invalid renewal")
 		}
 		b.expiry = req.ExpiresAt
 	case "down":
+		b.bypass().stop(ctx)
 		if err := b.network.down(ctx); err != nil {
 			b.expiry = now
-			return err
+			return "", err
 		}
 		b.expiry = time.Time{}
 	default:
-		return errors.New("unknown action")
+		return "", errors.New("unknown action")
 	}
-	return nil
+	return "", nil
 }
 
 func (b *broker) cleanup() {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
+	b.bypass().stop(ctx)
 	if err := b.network.down(ctx); err != nil {
 		log.Print("Tunnel cleanup failed")
 		return
@@ -93,7 +109,9 @@ func (b *broker) serveConnection(ctx context.Context, stream net.Conn) {
 	operation, cancel := context.WithTimeout(ctx, 19*time.Second)
 	defer cancel()
 	reply := response{OK: true}
-	if err := b.apply(operation, req); err != nil {
+	warning, err := b.apply(operation, req)
+	reply.Warning = warning
+	if err != nil {
 		reply = response{Error: "broker_failure"}
 		for _, known := range []error{errDNSUnavailable, errTunnelSetup, errNoHandshake} {
 			if errors.Is(err, known) {
@@ -117,6 +135,7 @@ func main() {
 	}
 	device := network{runtime: *root, mode: *mode, run: runCommand}
 	startup, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	(&appBypass{run: runCommand, runtime: *root, cgroups: "/sys/fs/cgroup", proc: "/proc"}).stop(startup)
 	err := device.down(startup)
 	cancel()
 	if err != nil {

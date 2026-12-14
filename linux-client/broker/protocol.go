@@ -70,11 +70,13 @@ type request struct {
 	PrivateKey string    `json:"private_key"`
 	ExpiresAt  time.Time `json:"expires_at"`
 	Exclusions []string  `json:"exclusions"`
+	Apps       []string  `json:"apps"`
 }
 
 type response struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	OK      bool   `json:"ok"`
+	Error   string `json:"error,omitempty"`
+	Warning string `json:"warning,omitempty"`
 }
 
 func validExpiry(expiry, now time.Time) bool {

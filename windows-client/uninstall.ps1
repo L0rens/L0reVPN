@@ -5,6 +5,10 @@ if (Get-Service L0reVPNBroker -ErrorAction SilentlyContinue) {
     sc.exe delete L0reVPNBroker
     if ($LASTEXITCODE -ne 0) { throw 'Could not remove the Windows service' }
 }
+if (Get-Service L0reVpnSplitTunnel -ErrorAction SilentlyContinue) {
+    sc.exe stop L0reVpnSplitTunnel | Out-Null
+    sc.exe delete L0reVpnSplitTunnel | Out-Null
+}
 $wireGuard = Join-Path $env:ProgramFiles 'WireGuard\wireguard.exe'
 if (Test-Path -LiteralPath $wireGuard) { & $wireGuard /uninstalltunnelservice l0revpn }
 $shortcut = Join-Path ([System.Environment]::GetFolderPath('CommonPrograms')) 'L0reVPN.lnk'

@@ -193,3 +193,70 @@ func TestDownRemovesEveryBypassRule(t *testing.T) {
 		t.Fatalf("deleted %d rules", deleted)
 	}
 }
+
+func TestAppPathsAreValidated(t *testing.T) {
+	if _, err := validApps([]string{"/usr/bin/firefox", "/home/user/Games/game.x86_64"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"firefox", "/usr/bin/../bin/sh", "/usr/bin/x\nrm", ""} {
+		if _, err := validApps([]string{bad}); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestChosenProgramsMoveIntoTheBypassCgroup(t *testing.T) {
+	root := t.TempDir()
+	cgroups, proc, runtime := filepath.Join(root, "cgroup"), filepath.Join(root, "proc"), filepath.Join(root, "run")
+	for _, dir := range []string{cgroups, proc, runtime} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cgroups, "cgroup.controllers"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	process := func(pid, exe, parent string) {
+		dir := filepath.Join(proc, pid)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(exe, filepath.Join(dir, "exe")); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(dir, "stat"), []byte(pid+" (x y) S "+parent+" 1 1"), 0644)
+	}
+	process("100", "/opt/game/game", "1")
+	process("200", "/usr/bin/firefox", "1")
+	var invoked []string
+	bypass := &appBypass{runtime: runtime, cgroups: cgroups, proc: proc,
+		run: func(_ context.Context, name string, args ...string) (string, error) {
+			invoked = append(invoked, name+" "+strings.Join(args, " "))
+			return "", nil
+		}}
+	if warning := bypass.start(context.Background(), []string{"/opt/game/game"}); warning != "" {
+		t.Fatal(warning)
+	}
+	moved, err := os.ReadFile(filepath.Join(cgroups, bypassCgroup, "cgroup.procs"))
+	if err != nil || string(moved) != "100" {
+		t.Fatalf("expected the game in the bypass cgroup, got %q %v", moved, err)
+	}
+	rules, _ := os.ReadFile(filepath.Join(runtime, "bypass.nft"))
+	if !strings.Contains(string(rules), `socket cgroupv2 level 1 "lorevpn-bypass"`) || !strings.Contains(string(rules), "masquerade") {
+		t.Fatal("unexpected ruleset", string(rules))
+	}
+	for _, command := range []string{"nft -f " + filepath.Join(runtime, "bypass.nft"),
+		"ip -4 rule add fwmark 0xca6c lookup main pref 5209", "ip -6 rule add fwmark 0xca6c lookup main pref 5209"} {
+		if !slices.Contains(invoked, command) {
+			t.Errorf("missing %q", command)
+		}
+	}
+	bypass.stop(context.Background())
+	if !slices.Contains(invoked, "nft delete table inet lorevpn_bypass") {
+		t.Error("ruleset not removed")
+	}
+	if warning := (&appBypass{runtime: runtime, cgroups: t.TempDir(), proc: proc, run: bypass.run}).start(
+		context.Background(), []string{"/opt/game/game"}); warning != warnAppsSetup {
+		t.Error("expected a warning without cgroup v2")
+	}
+}

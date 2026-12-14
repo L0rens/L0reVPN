@@ -43,6 +43,9 @@ internal sealed class MainWindow : Window
     private TextBlock? expiryText;
     private TextBlock? sessionText;
     private TextBlock? retryText;
+    private string splitTab = "apps";
+    private string programFilter = "";
+    private List<ExcludedProgram>? running;
     private NetworkWatch? network;
     private DateTimeOffset lastTick = DateTimeOffset.UtcNow;
     private Border? subscriptionFill;
@@ -64,6 +67,7 @@ internal sealed class MainWindow : Window
         this.controller = controller;
         controller.AutoReconnect = AutoReconnectSetting.Enabled;
         controller.Exclusions = SplitTunnelList.ResolveAsync;
+        controller.ExcludedApps = SplitAppsList.Paths;
         address = Settings.Origin;
         Title = "L0reVPN";
         Width = MinWidth = MaxWidth = 700;
@@ -514,8 +518,28 @@ internal sealed class MainWindow : Window
         Grid.SetColumn(portrait, 1);
         connection.Children.Add(portrait);
         var summary = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        summary.Children.Add(StateChip(active ? "VIP активен" : "Нет VIP", active ? P.Good : P.Warn,
-            active ? P.GoodSoft : P.WarnSoft));
+        var chips = new WrapPanel { Orientation = Orientation.Horizontal };
+        var vipChip = StateChip(active ? "VIP активен" : "Нет VIP", active ? P.Good : P.Warn, active ? P.GoodSoft : P.WarnSoft);
+        vipChip.Margin = new Thickness(0, 0, 5, 4);
+        chips.Children.Add(vipChip);
+        var bypassing = SplitAppsList.Load().Count + SplitTunnelList.Load().Count;
+        if (active && bypassing > 0)
+        {
+            var splitChip = new Border
+            {
+                Background = B(P.AccentSoft), Padding = new Thickness(7, 3), CornerRadius = new CornerRadius(9),
+                Child = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, Spacing = 4,
+                    Children = { Glyph(SplitPath, B(P.Accent), 11), Label(bypassing.ToString(), 11, B(P.Accent), true) },
+                },
+            };
+            AutomationProperties.SetName(splitChip, $"Мимо VPN: {bypassing}");
+            splitChip.Margin = new Thickness(0, 0, 0, 4);
+            ToolTip.SetTip(splitChip, "Раздельный туннель включён: часть программ и сайтов идёт мимо VPN, kill-switch выключен.");
+            chips.Children.Add(splitChip);
+        }
+        summary.Children.Add(chips);
         var title = Label(heading, 19.5, B(statusColor), true);
         title.LineHeight = 24;
         title.Margin = new Thickness(0, 4, 0, 0);
@@ -910,6 +934,9 @@ internal sealed class MainWindow : Window
     private const string InfoPath = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z";
     private const string HeartPath = "M12 21 10.6 19.7C5.4 15 2 12 2 8.3 2 5.3 4.3 3 7.3 3c1.7 0 3.3.8 4.7 2.1C13.4 3.8 15 3 16.7 3 19.7 3 22 5.3 22 8.3c0 3.7-3.4 6.7-8.6 11.4L12 21Z";
     private const string LogoutPath = "M10 3H4v18h6v-2H6V5h4V3Zm6.6 4.4L15.2 8.8 17.4 11H9v2h8.4l-2.2 2.2 1.4 1.4L21.2 12l-4.6-4.6Z";
+    private const string AppsPath = "M4 4h7v7H4V4Zm9 0h7v7h-7V4ZM4 13h7v7H4v-7Zm9 0h7v7h-7v-7Z";
+    private const string PlusPath = "M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7V4Z";
+    private const string FolderPath = "M3 5h7l2 2h9v12H3V5Zm2 4v8h14V9H5Z";
     private const string SplitPath = "M14 4h6v6l-2.3-2.3-4.3 4.3-1.4-1.4 4.3-4.3L14 4ZM4 4h6L7.7 6.3 13 11.6V20h-2v-7.6L6.3 7.7 4 10V4Z";
     private const string ReportPath = "M12 2 1 21h22L12 2Zm1 16h-2v-2h2v2Zm0-4h-2v-4h2v4Z";
     private const string LogPath = "M6 2h9l5 5v15H6V2Zm8 1.5V8h4.5L14 3.5ZM8 12v2h8v-2H8Zm0 4v2h8v-2H8Z";
@@ -972,12 +999,12 @@ internal sealed class MainWindow : Window
         var actions = new StackPanel { Spacing = 5 };
         actions.Children.Add(Label("Аккаунт", 17, B(P.Text), true));
         actions.Children.Add(AccountRow());
-        var split = SplitTunnelList.Load().Count;
+        var split = SplitTunnelList.Load().Count + SplitAppsList.Load().Count;
         actions.Children.Add(MenuItem(SplitPath, split == 0 ? "Раздельный туннель" : $"Раздельный туннель · {split}", () =>
         {
             screen = "split";
             Draw();
-            return Task.CompletedTask;
+            return LoadRunningAsync();
         }));
         actions.Children.Add(MenuItem(ReportPath, "Сообщить о проблеме", ReportDialog));
         actions.Children.Add(MenuItem(DevicesPath, "Устройства", () => DoAsync(async () =>
@@ -1004,13 +1031,25 @@ internal sealed class MainWindow : Window
 
     private Control DrawSplit()
     {
-        var entries = SplitTunnelList.Load();
-        var page = new Grid { RowDefinitions = new("Auto,Auto,Auto,*,Auto"), RowSpacing = 9 };
+        var sites = SplitTunnelList.Load();
+        var programs = SplitAppsList.Load();
+        var page = new Grid { RowDefinitions = new("Auto,*,Auto"), RowSpacing = 10 };
 
-        var header = new Grid { ColumnDefinitions = new("*,Auto") };
-        var heading = Label("Раздельный туннель", 18, B(P.Text), true);
+        var header = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 12 };
+        var heading = Label("Раздельный туннель", 17, B(P.Text), true);
         heading.VerticalAlignment = VerticalAlignment.Center;
         header.Children.Add(heading);
+        var tabs = Segmented([
+            ("apps", programs.Count == 0 ? "Программы" : $"Программы · {programs.Count}", AppsPath),
+            ("sites", sites.Count == 0 ? "Сайты и IP" : $"Сайты и IP · {sites.Count}", GlobePath),
+        ], splitTab, value =>
+        {
+            splitTab = value;
+            Draw();
+        });
+        tabs.HorizontalAlignment = HorizontalAlignment.Left;
+        Grid.SetColumn(tabs, 1);
+        header.Children.Add(tabs);
         var back = Button("← Настройки", () =>
         {
             screen = "settings";
@@ -1018,15 +1057,196 @@ internal sealed class MainWindow : Window
             return Task.CompletedTask;
         });
         back.HorizontalAlignment = HorizontalAlignment.Right;
-        Grid.SetColumn(back, 1);
+        Grid.SetColumn(back, 2);
         header.Children.Add(back);
         page.Children.Add(header);
 
-        var intro = Label("Сайты и адреса из списка открываются напрямую, мимо VPN. Всё остальное идёт через VPN.",
-            12.5, B(P.Muted));
-        Grid.SetRow(intro, 1);
-        page.Children.Add(intro);
+        var content = splitTab == "sites" ? SitesPane(sites) : ProgramsPane(programs);
+        Grid.SetRow(content, 1);
+        page.Children.Add(content);
 
+        var footer = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 10 };
+        var excluded = sites.Count + programs.Count;
+        var note = Label(excluded > 0
+            ? "Пока список не пуст, kill-switch выключен."
+            : "Весь трафик идёт через VPN, kill-switch включён.", 11, B(excluded > 0 ? P.Warn : P.Muted));
+        ToolTip.SetTip(note, "Изменения применяются при следующем подключении или по кнопке «Применить сейчас».");
+        note.VerticalAlignment = VerticalAlignment.Center;
+        footer.Children.Add(note);
+        if (Connected)
+        {
+            var apply = Button("Применить сейчас", () => DoAsync(() => controller.ReconnectAsync(lifetime.Token)));
+            apply.HorizontalAlignment = HorizontalAlignment.Right;
+            AutomationProperties.SetName(apply, "Переподключиться и применить список");
+            Grid.SetColumn(apply, 1);
+            footer.Children.Add(apply);
+        }
+        Grid.SetRow(footer, 2);
+        page.Children.Add(footer);
+        return Card(page, 14);
+    }
+
+    private Control ProgramsPane(List<ExcludedProgram> programs)
+    {
+        var pane = new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 10 };
+
+        // Left: what already bypasses the VPN.
+        var chosen = new Grid { RowDefinitions = new("Auto,*,Auto"), RowSpacing = 6 };
+        var chosenTitle = Section("Мимо VPN");
+        chosenTitle.Margin = new Thickness(0, 0, 0, 0);
+        chosen.Children.Add(chosenTitle);
+        Control chosenList;
+        if (programs.Count == 0)
+        {
+            var empty = Label("Добавь программу справа: игру, лаунчер или отдельный браузер для госуслуг и банков.",
+                12, B(P.Muted));
+            empty.VerticalAlignment = VerticalAlignment.Center;
+            empty.TextAlignment = TextAlignment.Center;
+            chosenList = new Border
+            {
+                CornerRadius = new CornerRadius(10), BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1),
+                Padding = new Thickness(14), Child = empty,
+            };
+        }
+        else
+        {
+            var list = new StackPanel { Spacing = 4 };
+            foreach (var program in programs)
+                list.Children.Add(ProgramRow(program, true, () =>
+                {
+                    programs.RemoveAll(item => string.Equals(item.Path, program.Path, StringComparison.OrdinalIgnoreCase));
+                    return SaveProgramsAsync(programs);
+                }));
+            chosenList = new ScrollViewer { Content = list, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        }
+        Grid.SetRow(chosenList, 1);
+        chosen.Children.Add(chosenList);
+        var hint = Label("Для игр из Steam или Epic добавь и сам лаунчер.", 10.5, B(P.Muted));
+        ToolTip.SetTip(hint, "Всё, что запускает исключённая программа, тоже идёт мимо VPN.");
+        Grid.SetRow(hint, 2);
+        chosen.Children.Add(hint);
+        pane.Children.Add(chosen);
+
+        // Right: programs that are open now (search, refresh) and a file picker for anything else.
+        var open = new Grid { RowDefinitions = new("Auto,Auto,*"), RowSpacing = 6 };
+        var section = Section("Открытые программы");
+        section.Margin = new Thickness(0);
+        open.Children.Add(section);
+        var tools = new Grid { ColumnDefinitions = new("*,Auto,Auto"), ColumnSpacing = 5 };
+        var search = new TextBox { Watermark = "Поиск", Text = programFilter, MaxLength = 100 };
+        StyleInput(search);
+        search.MinHeight = 30;
+        search.Padding = new Thickness(9, 4);
+        tools.Children.Add(search);
+        var refresh = Button(Glyph(RefreshPath, B(P.Accent), 13), LoadRunningAsync);
+        var pick = Button(Glyph(FolderPath, B(P.Accent), 14), () => PickProgramAsync(programs));
+        foreach (var (button, name, column) in new[] { (refresh, "Обновить список", 1),
+            (pick, OperatingSystem.IsWindows() ? "Выбрать .exe-файл программы" : "Выбрать файл программы", 2) })
+        {
+            button.Width = 32;
+            button.MinHeight = 30;
+            button.Height = 30;
+            button.Padding = new Thickness(0);
+            button.CornerRadius = new CornerRadius(9);
+            AutomationProperties.SetName(button, name);
+            ToolTip.SetTip(button, name);
+            Grid.SetColumn(button, column);
+            tools.Children.Add(button);
+        }
+        Grid.SetRow(tools, 1);
+        open.Children.Add(tools);
+        var candidates = new StackPanel { Spacing = 4 };
+        void Fill()
+        {
+            candidates.Children.Clear();
+            if (running is null)
+            {
+                candidates.Children.Add(Label("Ищу открытые программы…", 12, B(P.Muted)));
+                return;
+            }
+            var shown = running.Where(program =>
+                    !programs.Any(item => string.Equals(item.Path, program.Path, StringComparison.OrdinalIgnoreCase)) &&
+                    (programFilter.Length == 0 || program.Name.Contains(programFilter, StringComparison.CurrentCultureIgnoreCase) ||
+                     program.Path.Contains(programFilter, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            if (shown.Count == 0) candidates.Children.Add(Label(running.Count == 0
+                ? "Открытых программ не найдено. Запусти игру и обнови список или выбери файл кнопкой с папкой."
+                : "Ничего не найдено.", 12, B(P.Muted)));
+            foreach (var program in shown)
+                candidates.Children.Add(ProgramRow(program, false, () =>
+                {
+                    if (programs.Count >= SplitAppsList.MaxPrograms) return Task.CompletedTask;
+                    programs.Add(program);
+                    return SaveProgramsAsync(programs);
+                }));
+        }
+        Fill();
+        search.TextChanged += (_, _) =>
+        {
+            programFilter = search.Text?.Trim() ?? "";
+            Fill();
+        };
+        var candidateScroll = new ScrollViewer { Content = candidates, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        Grid.SetRow(candidateScroll, 2);
+        open.Children.Add(candidateScroll);
+        Grid.SetColumn(open, 1);
+        pane.Children.Add(open);
+        return pane;
+    }
+
+    private Control ProgramRow(ExcludedProgram program, bool chosen, Func<Task> action)
+    {
+        var row = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 8 };
+        Control icon = RunningPrograms.Icon(program.Path) is { } bitmap
+            ? new Image { Source = bitmap, Width = 22, Height = 22, VerticalAlignment = VerticalAlignment.Center }
+            : new Border
+            {
+                Width = 22, Height = 22, CornerRadius = new CornerRadius(6), Background = B(P.AccentSoft),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = program.Name.Length > 0 ? char.ToUpperInvariant(program.Name[0]).ToString() : "?",
+                    FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = B(P.Accent),
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+        row.Children.Add(icon);
+        var name = Label(program.Name, 12.5, B(P.Text), true);
+        name.TextWrapping = TextWrapping.NoWrap;
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        var path = Label(program.Path, 10, B(P.Muted));
+        path.TextWrapping = TextWrapping.NoWrap;
+        path.TextTrimming = TextTrimming.PrefixCharacterEllipsis;
+        var text = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center, Children = { name, path } };
+        ToolTip.SetTip(text, program.Path);
+        Grid.SetColumn(text, 1);
+        row.Children.Add(text);
+        var button = Button(Glyph(chosen ? ClosePath : PlusPath, B(chosen ? P.Muted : P.Accent), chosen ? 10 : 12), action);
+        button.Width = 26;
+        button.Height = 26;
+        button.MinHeight = 0;
+        button.Padding = new Thickness(0);
+        button.CornerRadius = new CornerRadius(8);
+        if (chosen)
+        {
+            button.Background = Brushes.Transparent;
+            button.BorderBrush = Brushes.Transparent;
+        }
+        AutomationProperties.SetName(button, (chosen ? "Убрать " : "Добавить ") + program.Name);
+        Grid.SetColumn(button, 2);
+        row.Children.Add(button);
+        return new Border
+        {
+            Padding = new Thickness(7, 3), CornerRadius = new CornerRadius(9), Child = row,
+            Background = B(chosen ? P.AccentSoft : P.PanelAlt), BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1),
+        };
+    }
+
+    private Control SitesPane(List<string> entries)
+    {
+        var pane = new Grid { RowDefinitions = new("Auto,Auto,*"), RowSpacing = 8 };
+        var intro = Label("Сайты, IP-адреса и подсети из списка открываются напрямую, мимо VPN.", 12, B(P.Muted));
+        pane.Children.Add(intro);
         var input = new TextBox { Watermark = "сайт.ru, 1.2.3.4 или 10.0.0.0/8", MaxLength = 300 };
         StyleInput(input);
         var problem = Label("", 11.5, B(P.ErrorText));
@@ -1042,7 +1262,6 @@ internal sealed class MainWindow : Window
             {
                 entries.Add(entry);
                 await SaveSplitAsync(entries);
-                return;
             }
         }
         input.KeyDown += async (_, args) =>
@@ -1059,15 +1278,17 @@ internal sealed class MainWindow : Window
         Grid.SetColumn(add, 1);
         row.Children.Add(add);
         var form = new StackPanel { Spacing = 5, Children = { row, problem } };
-        Grid.SetRow(form, 2);
-        page.Children.Add(form);
+        Grid.SetRow(form, 1);
+        pane.Children.Add(form);
 
         Control list;
         if (entries.Count == 0)
         {
-            var empty = Label("Список пуст — весь трафик идёт через VPN, kill-switch включён.", 12.5, B(P.Muted));
+            var empty = Label("Список пуст. Сайты с CDN могут частично идти через VPN — для них надёжнее исключить браузер.",
+                12, B(P.Muted));
             empty.HorizontalAlignment = HorizontalAlignment.Center;
             empty.VerticalAlignment = VerticalAlignment.Center;
+            empty.TextAlignment = TextAlignment.Center;
             list = empty;
         }
         else
@@ -1104,26 +1325,85 @@ internal sealed class MainWindow : Window
             }
             list = new ScrollViewer { Content = chips, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         }
-        Grid.SetRow(list, 3);
-        page.Children.Add(list);
+        Grid.SetRow(list, 2);
+        pane.Children.Add(list);
+        return pane;
+    }
 
-        var footer = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 10 };
-        var note = Label(entries.Count > 0
-            ? "Пока список не пуст, kill-switch выключен. Сайты с CDN могут частично идти через VPN."
-            : "Изменения применяются при следующем подключении.", 11, B(entries.Count > 0 ? P.Warn : P.Muted));
-        note.VerticalAlignment = VerticalAlignment.Center;
-        footer.Children.Add(note);
-        if (Connected)
+    private async Task LoadRunningAsync()
+    {
+        running = null;
+        if (screen == "split") Draw();
+        var found = await Task.Run(RunningPrograms.List);
+        running = found;
+        if (screen == "split" && splitTab == "apps") Draw();
+    }
+
+    private async Task PickProgramAsync(List<ExcludedProgram> programs)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
         {
-            var apply = Button("Применить сейчас", () => DoAsync(() => controller.ReconnectAsync(lifetime.Token)));
-            apply.HorizontalAlignment = HorizontalAlignment.Right;
-            AutomationProperties.SetName(apply, "Переподключиться и применить список");
-            Grid.SetColumn(apply, 1);
-            footer.Children.Add(apply);
+            Title = "Программа, которая пойдёт мимо VPN",
+            AllowMultiple = false,
+            FileTypeFilter = OperatingSystem.IsWindows()
+                ? [new Avalonia.Platform.Storage.FilePickerFileType("Программы") { Patterns = ["*.exe"] }]
+                : null,
+        });
+        if (files.Count == 0 || Avalonia.Platform.Storage.StorageProviderExtensions.TryGetLocalPath(files[0]) is not { } path) return;
+        if (!SplitAppsList.Valid(path))
+        {
+            await MessageDialog("Раздельный туннель", OperatingSystem.IsWindows()
+                ? "Выбери файл программы с расширением .exe на локальном диске."
+                : "Выбери исполняемый файл программы.");
+            return;
         }
-        Grid.SetRow(footer, 4);
-        page.Children.Add(footer);
-        return Card(page, 16);
+        if (programs.Any(item => string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase))) return;
+        programs.Add(new ExcludedProgram(path, RunningPrograms.DisplayName(path)));
+        await SaveProgramsAsync(programs);
+    }
+
+    private Task SaveProgramsAsync(List<ExcludedProgram> programs)
+    {
+        try { SplitAppsList.Save(programs); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
+        {
+            return MessageDialog("Раздельный туннель", "Не удалось сохранить список: нет доступа к папке настроек.");
+        }
+        Draw();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>A pill-shaped tab switch, like the theme selector.</summary>
+    private Border Segmented(IReadOnlyList<(string Value, string Caption, string Icon)> options, string current, Action<string> pick)
+    {
+        var track = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
+        foreach (var (value, caption, icon) in options)
+        {
+            var selected = value == current;
+            var ink = B(selected ? P.Accent : P.Muted);
+            var option = Button(new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 6,
+                Children = { Glyph(icon, ink, 12), Label(caption, 12, ink, selected) },
+            }, () =>
+            {
+                pick(value);
+                return Task.CompletedTask;
+            });
+            option.MinHeight = 28;
+            option.Padding = new Thickness(10, 3);
+            option.CornerRadius = new CornerRadius(8);
+            option.Background = selected ? B(P.Panel) : Brushes.Transparent;
+            option.BorderBrush = selected ? B(P.AccentStroke) : Brushes.Transparent;
+            option.HorizontalAlignment = HorizontalAlignment.Left;
+            AutomationProperties.SetName(option, caption);
+            track.Children.Add(option);
+        }
+        return new Border
+        {
+            Padding = new Thickness(3), CornerRadius = new CornerRadius(11), Background = B(P.Light ? P.PanelAlt : P.Bg),
+            BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1), Child = track,
+        };
     }
 
     private Task SaveSplitAsync(List<string> entries)

@@ -91,4 +91,29 @@ public sealed class SplitTunnelTests
         Assert.Equal(TimeSpan.FromSeconds(20), VpnController.RetryDelay(2));
         Assert.Equal(TimeSpan.FromSeconds(120), VpnController.RetryDelay(9));
     }
+
+    [Fact]
+    public void ProgramPathsMustBeFullLocalPaths()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.True(LoreVpn.App.SplitAppsList.Valid(@"C:\Games\cs2.exe"));
+            Assert.False(LoreVpn.App.SplitAppsList.Valid(@"\\server\share\game.exe"));
+            Assert.False(LoreVpn.App.SplitAppsList.Valid(@"C:\Games\notes.txt"));
+        }
+        else
+        {
+            Assert.True(LoreVpn.App.SplitAppsList.Valid("/usr/bin/firefox"));
+            Assert.False(LoreVpn.App.SplitAppsList.Valid("/usr/bin/../bin/sh"));
+        }
+        Assert.False(LoreVpn.App.SplitAppsList.Valid("firefox"));
+        Assert.False(LoreVpn.App.SplitAppsList.Valid(""));
+    }
+
+    [Fact]
+    public void BrokerWarningsHaveUserFacingText()
+    {
+        Assert.Contains("другим VPN", VpnController.WarningText("split_apps_conflict"));
+        Assert.Contains("nftables", VpnController.WarningText("split_apps_unsupported"));
+    }
 }

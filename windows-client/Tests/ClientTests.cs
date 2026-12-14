@@ -184,6 +184,7 @@ public sealed class ClientTests
         var client = new VpnController(new TestSecrets(), tunnel, new HttpClient(server))
         {
             Exclusions = _ => Task.FromResult(new[] { "10.0.0.0/8" }),
+            ExcludedApps = () => ["/opt/game/game"],
         };
         await client.LoginAsync("https://api.vpn.test", "member", "test", default);
         await client.ConnectAsync(ServerId, default);
@@ -195,6 +196,7 @@ public sealed class ClientTests
         Assert.Equal(VpnStage.Connected, client.Current.Stage);
         Assert.Null(client.Current.RetryAt);
         Assert.Equal(new[] { "10.0.0.0/8" }, tunnel.Requests.Last(r => r.Action == "up").Exclusions);
+        Assert.Equal(new[] { "/opt/game/game" }, tunnel.Requests.Last(r => r.Action == "up").Apps);
 
         tunnel.FailUps = 5;
         server.FailHeartbeatOnce = true;

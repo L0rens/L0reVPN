@@ -10,6 +10,8 @@
     <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+    <!-- Program icons in the split-tunnel list (Windows only). -->
+    <PackageReference Include="System.Drawing.Common" Version="8.0.11" />
     <AssemblyMetadata Include="L0reVpn.ApiUrl" Value="$(VpnApiUrl)" />
     <AssemblyMetadata Include="L0reVpn.ApiRelayIp" Value="$(VpnApiRelayIp)" />
     <!-- Base64 SubjectPublicKeyInfo of the P-256 key that signs windows-update.json (set by CI). -->

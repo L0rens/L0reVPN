@@ -23,6 +23,8 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
     private readonly string executableDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WireGuard");
     private DateTimeOffset expiresAt;
+    private readonly SplitTunnelDriver splitApps = new();
+    private string? warning;
     private bool installed;
     private bool amneziaInstalled;
     private const string AmneziaService = "AmneziaWGTunnel$l0revpn";
@@ -92,7 +94,8 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
                 {
                     case "up" when request.Lease is not null && request.PrivateKey is not null:
                         await CreateTunnelAsync(request.Lease, request.PrivateKey,
-                            SplitTunnel.Validate(request.Exclusions), requestTimeout.Token);
+                            SplitTunnel.Validate(request.Exclusions), SplitTunnelDriver.Validate(request.Apps),
+                            requestTimeout.Token);
                         break;
                     case "renew" when request.ExpiresAt is { } expiry && installed:
                         WireContract.ValidateExpiry(expiry);
@@ -104,7 +107,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
                     default:
                         throw new FormatException("invalid_broker_request");
                 }
-                response = new BrokerResult(true);
+                response = new BrokerResult(true, Warning: request.Action == "up" ? warning : null);
             }
             catch (Exception problem) when (problem is FormatException or IOException or Win32Exception or OperationCanceledException or InvalidOperationException)
             {
@@ -116,7 +119,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
                     _ when problem.Message.StartsWith("amneziawg_stopped_", StringComparison.Ordinal) => problem.Message,
                     "wireguard_handshake_timeout" => "broker_windows_no_handshake",
                     "invalid_lease" => "broker_invalid_lease",
-                    "invalid_exclusions" => "broker_invalid_exclusions",
+                    "invalid_exclusions" or "invalid_apps" => "broker_invalid_exclusions",
                     _ => "broker_failure",
                 };
                 logger.LogWarning("Local VPN operation failed with code {Code}", code);
@@ -149,10 +152,12 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
     private string AmneziaConfigPath => Path.Combine(stateDirectory, WireContract.InterfaceName + ".awg.dpapi");
 
     private async Task CreateTunnelAsync(ClientLease lease, string key,
-        IReadOnlyList<(IPAddress Network, int Length)> exclusions, CancellationToken ct)
+        IReadOnlyList<(IPAddress Network, int Length)> exclusions, IReadOnlyList<string> apps, CancellationToken ct)
     {
+        warning = null;
         // Leave room for AWG encapsulation on links where large TLS records stall.
         var mtu = lease.Amnezia is null ? 1376 : 1280;
+        // Excluded programs leave through the physical adapter, which the kill-switch would block.
         var config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: mtu, exclusions: exclusions);
         await RemoveTunnelAsync(ct);
         expiresAt = lease.LeaseExpiresAt;
@@ -160,7 +165,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
         // the AmneziaWG service blocks everything that does not go through it. Without the pinned route the
         // encrypted packets would loop back into the tunnel, so fall back to routing around the server.
         // Split tunnelling needs traffic outside the tunnel, so it runs without the kill-switch.
-        if (lease.Amnezia is not null && exclusions.Count == 0 && await PinServerRouteAsync(lease, ct))
+        if (lease.Amnezia is not null && exclusions.Count == 0 && apps.Count == 0 && await PinServerRouteAsync(lease, ct))
             config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: mtu, excludeServer: false);
         if (lease.Amnezia is not null)
         {
@@ -207,6 +212,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
                 if (await HasHandshakeAsync(lease.ServerPublicKey, ct))
                 {
                     await SetTunnelDnsAsync(ct);
+                    await StartSplitAppsAsync(lease, apps, ct);
                     return;
                 }
                 statusAvailable = true;
@@ -219,6 +225,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             if (amneziaInstalled && await ReachesTunnelDnsAsync(lease, ct))
             {
                 await SetTunnelDnsAsync(ct);
+                await StartSplitAppsAsync(lease, apps, ct);
                 return;
             }
         } while (stopwatch.Elapsed < TimeSpan.FromSeconds(14));
@@ -317,6 +324,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             amneziaInstalled = false;
         }
         await UnpinServerRouteAsync(ct);
+        splitApps.Stop();
         // A protected configuration can survive a crash before the service starts.
         if (wasInstalled || File.Exists(ConfigPath))
         {
@@ -341,6 +349,20 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
     /// asking the LAN router (routed into the tunnel and dropped by the node) and nothing resolved.
     /// Put the tunnel's resolvers on the adapter ourselves; the service's firewall allows exactly these.
     /// </summary>
+    private async Task StartSplitAppsAsync(ClientLease lease, IReadOnlyList<string> apps, CancellationToken ct)
+    {
+        if (apps.Count == 0) return;
+        var tunnelV4 = IPAddress.Parse(lease.Addresses[0].Split('/')[0]);
+        var tunnelV6 = IPAddress.TryParse(lease.Addresses[1].Split('/')[0], out var v6) ? v6 : null;
+        if (WireContract.EndpointAddress(lease.Endpoint) is not { } server)
+        {
+            warning = "split_apps_driver";
+            return;
+        }
+        warning = await splitApps.StartAsync(apps, tunnelV4, tunnelV6, server, ct);
+        if (warning is not null) logger.LogWarning("Split tunnelling for programs is off: {Code}", warning);
+    }
+
     private async Task SetTunnelDnsAsync(CancellationToken ct)
     {
         if (!amneziaInstalled) return;

@@ -42,8 +42,9 @@ public sealed record Heartbeat(string Endpoint, string ServerPublicKey, DateTime
     public bool Changed(ClientLease lease) => Endpoint != lease.Endpoint || ServerPublicKey != lease.ServerPublicKey;
 }
 public sealed record BrokerRequest(string Action, ClientLease? Lease = null, string? PrivateKey = null,
-    DateTimeOffset? ExpiresAt = null, string[]? Exclusions = null);
-public sealed record BrokerResult(bool Ok, string? Error = null);
+    DateTimeOffset? ExpiresAt = null, string[]? Exclusions = null, string[]? Apps = null);
+/// <param name="Warning">The tunnel is up, but something optional (split tunnelling for apps) did not work.</param>
+public sealed record BrokerResult(bool Ok, string? Error = null, string? Warning = null);
 public sealed record ClientView(Account? Account = null, VpnSubscription? Subscription = null,
     IReadOnlyList<VpnNode>? Nodes = null, VpnStage Stage = VpnStage.AuthenticationRequired,
     Guid? ConnectedServer = null, DateTimeOffset? ConnectedAt = null, string? Message = null,
@@ -63,6 +64,12 @@ public interface ISecretStore
 public interface ILocalBroker
 {
     Task SendAsync(BrokerRequest request, CancellationToken cancellationToken);
+}
+
+/// <summary>A broker that can report a non-fatal problem with the last request.</summary>
+public interface IBrokerWarnings
+{
+    string? TakeWarning();
 }
 
 public static class WireContract

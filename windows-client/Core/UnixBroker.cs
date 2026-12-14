@@ -3,9 +3,12 @@ using System.Runtime.InteropServices;
 
 namespace LoreVpn.Core;
 
-public sealed class UnixBroker : ILocalBroker
+public sealed class UnixBroker : ILocalBroker, IBrokerWarnings
 {
     private const string SocketPath = "/run/lorevpn/broker.sock";
+    private string? warning;
+
+    public string? TakeWarning() => Interlocked.Exchange(ref warning, null);
 
     public async Task SendAsync(BrokerRequest request, CancellationToken cancellationToken)
     {
@@ -24,6 +27,7 @@ public sealed class UnixBroker : ILocalBroker
             await WireContract.WriteAsync(stream, request, limit.Token);
             var reply = await WireContract.ReadAsync<BrokerResult>(stream, limit.Token);
             if (!reply.Ok) throw new IOException(reply.Error ?? "broker_failure");
+            warning = reply.Warning;
         }
         catch (SocketException error)
         {
