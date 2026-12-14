@@ -10,15 +10,21 @@ namespace LoreVpn.App;
 
 internal sealed class WindowsUpdater
 {
-    private static readonly Uri Source = new("https://lorevpn-windows-download.team-lorewor-4684.chatgpt.site/setup/");
-    private const string PublicKey = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvhsln4frgeeNVlQET9EhFMQjBwtZSt6YaGyx1d2itjLsal8KVc3v4sHTXQ1CspzPlo7LtphO7xUr4Fqu4jZwFg==";
+    // Updates come from the newest GitHub release; CI uploads windows-update.json and the installer parts there.
+    private const string DefaultSource = "https://github.com/L0rens/L0reVPN/releases/latest/download/";
+    private static readonly Uri Source = new(BuildSetting("L0reVpn.UpdateUrl") is { Length: > 0 } url
+        ? url.TrimEnd('/') + "/" : DefaultSource);
+    private static readonly string PublicKey = BuildSetting("L0reVpn.UpdatePublicKey");
     private const int ManifestLimit = 16 * 1024;
     private const long InstallerLimit = 192L * 1024 * 1024;
     private static readonly Regex PartName = new(@"\A[a-z0-9][a-z0-9-]{0,80}\.bin\z", RegexOptions.CultureInvariant);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly HttpClient Http = new(new HttpClientHandler
     {
-        AllowAutoRedirect = false,
+        // GitHub answers release downloads with a redirect to its file storage. The content is still
+        // verified: the manifest by its ECDSA signature, the installer by the signed SHA-256.
+        AllowAutoRedirect = true,
+        MaxAutomaticRedirections = 5,
         AutomaticDecompression = DecompressionMethods.None,
     });
 
@@ -63,8 +69,16 @@ internal sealed class WindowsUpdater
         }
     }
 
+    private static string BuildSetting(string key) =>
+        Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(attribute => attribute.Key == key)?.Value?.Trim() ?? "";
+
+    /// <summary>Builds without an update key (local builds) never update themselves.</summary>
+    public static bool Enabled => PublicKey.Length > 0;
+
     public async Task<Release?> CheckAsync(CancellationToken ct)
     {
+        if (!Enabled) return null;
         var buffer = await FetchAsync(Http, "windows-update.json", ManifestLimit, ct, true).ConfigureAwait(false);
         var current = Assembly.GetExecutingAssembly().GetName().Version!;
         return VerifyRelease(buffer, current, Convert.FromBase64String(PublicKey));

@@ -138,7 +138,18 @@ internal sealed class MainWindow : Window
         else WindowState = WindowState.Minimized;
     }
 
+    private bool updateCheckRunning;
+    private string? postponedUpdate;
+
     public async Task CheckWindowsUpdateAsync()
+    {
+        if (updateCheckRunning) return;
+        updateCheckRunning = true;
+        try { await CheckWindowsUpdateOnceAsync(); }
+        finally { updateCheckRunning = false; }
+    }
+
+    private async Task CheckWindowsUpdateOnceAsync()
     {
         var updater = new WindowsUpdater();
         WindowsUpdater.Release? release;
@@ -150,7 +161,7 @@ internal sealed class MainWindow : Window
             if (!lifetime.IsCancellationRequested) FailureLog.Write(FailureStage.UpdateCheck, problem);
             return;
         }
-        if (release is null || lifetime.IsCancellationRequested) return;
+        if (release is null || lifetime.IsCancellationRequested || release.Version == postponedUpdate) return;
 
         RestoreFromTray();
         var dialog = Dialog("Обновление L0reVPN");
@@ -189,7 +200,11 @@ internal sealed class MainWindow : Window
             }
         };
         var later = new Button { Content = "Позже", HorizontalAlignment = HorizontalAlignment.Stretch };
-        later.Click += (_, _) => dialog.Close();
+        later.Click += (_, _) =>
+        {
+            postponedUpdate = release.Version;
+            dialog.Close();
+        };
         body.Children.Add(status);
         body.Children.Add(install);
         body.Children.Add(later);

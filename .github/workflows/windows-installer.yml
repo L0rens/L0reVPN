@@ -45,10 +45,28 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Building L0reVPN $version"
 
+      - name: Load the update signing key
+        id: signing
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::warning::Secret UPDATE_SIGNING_KEY is not set: this build will not update itself and no update manifest is published."
+            echo "public_key=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update-key.pem"
+          openssl pkey -in "$RUNNER_TEMP/update-key.pem" -noout
+          public_key=$(openssl pkey -in "$RUNNER_TEMP/update-key.pem" -pubout -outform DER | base64 -w0)
+          echo "public_key=$public_key" >> "$GITHUB_OUTPUT"
+          echo "Update public key: $public_key"
+
       - name: Publish App
         run: >
           dotnet publish App/LoreVpn.App.csproj -c Release -r win-x64 --self-contained true
           -p:EnableWindowsTargeting=true -p:VpnApiUrl=${{ env.VPN_API_URL }}
+          -p:UpdatePublicKey=${{ steps.signing.outputs.public_key }}
           -o publish/app
 
       - name: Publish Service
@@ -75,6 +93,24 @@ jobs:
           ls -la ../L0reVPN-Setup.exe
           sha256sum ../L0reVPN-Setup.exe
 
+      - name: Sign the update manifest
+        if: steps.signing.outputs.public_key != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          rm -rf update && mkdir update
+          # Parts keep every download small; the app joins them and checks the signed SHA-256.
+          split -b 32M -d -a 2 --additional-suffix=.bin L0reVPN-Setup.exe update/setup-part-
+          parts=$(cd update && ls setup-part-*.bin | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
+          size=$(stat -c %s L0reVPN-Setup.exe)
+          sha=$(sha256sum L0reVPN-Setup.exe | cut -d' ' -f1)
+          printf '{"version":"%s","size":%s,"sha256":"%s","parts":%s}' "$VERSION" "$size" "$sha" "$parts" > "$RUNNER_TEMP/payload.json"
+          openssl dgst -sha256 -sign "$RUNNER_TEMP/update-key.pem" -out "$RUNNER_TEMP/payload.sig" "$RUNNER_TEMP/payload.json"
+          printf '{"payload":"%s","signature":"%s"}' \
+            "$(base64 -w0 "$RUNNER_TEMP/payload.json")" "$(base64 -w0 "$RUNNER_TEMP/payload.sig")" > update/windows-update.json
+          cat "$RUNNER_TEMP/payload.json"; echo; ls -la update
+          rm -f "$RUNNER_TEMP/update-key.pem"
+
       - uses: actions/upload-artifact@v4
         with:
           name: L0reVPN-Setup-${{ steps.version.outputs.version }}
@@ -86,6 +122,8 @@ jobs:
           tag_name: v${{ steps.version.outputs.version }}
           name: L0reVPN v${{ steps.version.outputs.version }}
           target_commitish: ${{ github.sha }}
-          files: windows-client/L0reVPN-Setup.exe
+          files: |
+            windows-client/L0reVPN-Setup.exe
+            windows-client/update/*
           overwrite_files: true
           make_latest: true
