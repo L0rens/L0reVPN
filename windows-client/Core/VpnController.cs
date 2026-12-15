@@ -130,6 +130,26 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         {
             if (desired is { } target && AutoReconnect && DateTimeOffset.UtcNow >= retryAt)
             {
+                // Nodes may have been recreated while the tunnel was down: retry only a node that still exists.
+                await LoadCatalogAsync(ct);
+                if (current.Stage == VpnStage.SubscriptionExpired)
+                {
+                    desired = null;
+                    return;
+                }
+                if (current.Nodes?.FirstOrDefault(node => node.Id == target) is not { } node)
+                {
+                    desired = null;
+                    retries = 0;
+                    FailureLog.Note("auto_reconnect_node_gone");
+                    Publish(current with
+                    {
+                        Stage = VpnStage.Disconnected, RetryAt = null,
+                        Message = "Выбранного узла больше нет в списке. Выбери другой узел.",
+                    });
+                    return;
+                }
+                if (node.Status != "online") throw new ApiFailure(503, "server_unavailable");
                 FailureLog.Note("auto_reconnect", retries + 1);
                 await AttemptAsync(target, true, ct);
                 return;
@@ -477,6 +497,9 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
         finally { guard.Release(); }
     }
 
+    internal const string ApiUnreachable =
+        "Сервер L0reVPN не отвечает. Если интернет работает, напиши администратору в Telegram.";
+
     internal static string WarningText(string code) => code switch
     {
         "split_apps_conflict" => "VPN работает, но программы из списка идут через VPN: драйвер раздельного туннеля занят другим VPN (Mullvad или AmneziaVPN).",
@@ -562,7 +585,9 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                     "broker_invalid_lease" => "Время VPN-сеанса истекло. Проверь дату и время Windows.",
                     "broker_invalid_exclusions" => "Список раздельного туннеля не принят. Проверь адреса в настройках.",
                     "broker_failure" => "Системная служба VPN не выполнила команду.",
-                    "api_unreachable" => "Сервер входа недоступен напрямую и через Хельсинки.",
+                    "api_unreachable" => ApiUnreachable,
+                    _ when failure is OperationCanceledException { InnerException: TimeoutException } || failure is TimeoutException =>
+                        ApiUnreachable,
                     _ when failure is HttpRequestException => "Запрос к API L0reVPN не прошёл. Проверь связь с сервером API.",
                     _ => "Не удалось подключиться к выбранному узлу.",
                 },

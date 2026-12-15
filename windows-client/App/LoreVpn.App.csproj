@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <AssemblyName>LoreVpn</AssemblyName>
-    <Version>1.1.17</Version>
+    <Version>1.1.18</Version>
     <ApplicationIcon>icon.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
@@ -14,6 +14,8 @@
     <PackageReference Include="System.Drawing.Common" Version="8.0.11" />
     <AssemblyMetadata Include="L0reVpn.ApiUrl" Value="$(VpnApiUrl)" />
     <AssemblyMetadata Include="L0reVpn.ApiRelayIp" Value="$(VpnApiRelayIp)" />
+    <!-- Known addresses of the API server (deploy/api-endpoints.txt, set by CI), tried next to DNS. -->
+    <AssemblyMetadata Include="L0reVpn.ApiAddresses" Value="$(VpnApiAddresses)" />
     <!-- Base64 SubjectPublicKeyInfo of the P-256 key that signs windows-update.json (set by CI). -->
     <AssemblyMetadata Include="L0reVpn.UpdatePublicKey" Value="$(UpdatePublicKey)" />
     <AssemblyMetadata Include="L0reVpn.UpdateUrl" Value="$(UpdateUrl)" />

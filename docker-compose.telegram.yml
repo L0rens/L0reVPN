@@ -12,6 +12,9 @@ services:
         wireguard: ./vpn-server
     command: ["python", "-m", "app.telegram_bot"]
     env_file: ${VIPVPN_TELEGRAM_ENV:-.env.telegram}
+    environment:
+      # The bot warns the administrators when DNS for this host points away from the server.
+      VPN_API_HOST: ${VPN_API_HOST:-}
     volumes:
       - telegram_state:/var/lib/lorevpn-bot
     depends_on:

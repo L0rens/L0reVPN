@@ -61,3 +61,9 @@ Remove-Item apk-key.pem, apk-cert.pem
 - Linux — `L0reVPN-Linux-x64.tar.gz` из `linux-latest`: `tar xzf …`, `cd L0reVPN-Linux-x64`, `sudo ./install.sh "$USER"`;
 - Android — `L0reVPN-Android.apk` из `android-latest`. Старое приложение подписано другим ключом,
   поэтому сначала удали его, затем установи новое и войди заново.
+
+## Адрес API
+
+Список адресов API-сервера (`deploy/api-endpoints.txt`) публикуется так же, подписанным, в релизе
+`api-endpoints` (`.github/workflows/api-endpoints.yml`, `tools/sign-endpoints.sh`). Подробности и что
+делать при смене IP сервера — в `docs/deploy.md`, раздел «Адрес API-сервера и смена его IP».

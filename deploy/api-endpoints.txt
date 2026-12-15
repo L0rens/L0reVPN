@@ -1,0 +1,12 @@
+# Addresses of the L0reVPN API server (VPN_API_HOST), one per line. "#" starts a comment.
+#
+# The apps try these addresses next to DNS, so a stale or broken DNS record does not take the
+# service down. TLS is still checked against the API hostname.
+#
+# After the server gets a new IP:
+#   1. put the new address here (keep the old one until DNS is fixed) and push to main:
+#      CI rebuilds the apps and publishes a signed list (release "api-endpoints") that
+#      installed apps pick up from the API mirror or GitHub within 6 hours;
+#   2. fix the A/AAAA record of the API hostname at the hoster.
+104.143.207.93
+2605:e440:17::20

@@ -118,7 +118,7 @@ internal class Api(
     }
 }
 
-private fun apiClient(origin: HttpUrl): OkHttpClient {
+internal fun apiClient(origin: HttpUrl): OkHttpClient {
     val builder = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .callTimeout(14, TimeUnit.SECONDS)
@@ -127,13 +127,17 @@ private fun apiClient(origin: HttpUrl): OkHttpClient {
         // Do not keep idle connections: ones opened before the VPN starts are bound to the
         // underlying network and hang once the tunnel takes over the default route.
         .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
-    if (origin == apiOrigin(BuildConfig.API_URL) && BuildConfig.API_RELAY_IP.isNotBlank()) {
-        val relay = InetAddress.getByName(BuildConfig.API_RELAY_IP)
+    if (origin == apiOrigin(BuildConfig.API_URL)) {
+        val relay = ApiEndpoints.parse(BuildConfig.API_RELAY_IP)
+        // Next to DNS, try every known address of the API server (a stale DNS record must not take the
+        // service down). OkHttp moves on to the next address when a connection fails within connectTimeout.
         builder.dns(object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
                 if (hostname != origin.host) return Dns.SYSTEM.lookup(hostname)
                 val resolved = try { Dns.SYSTEM.lookup(hostname) } catch (_: UnknownHostException) { emptyList() }
-                return (resolved.take(1) + relay + resolved.drop(1)).distinct()
+                val addresses = (resolved.take(1) + ApiEndpoints.all() + relay + resolved.drop(1)).distinct()
+                if (addresses.isEmpty()) throw UnknownHostException(hostname)
+                return addresses
             }
         })
     }

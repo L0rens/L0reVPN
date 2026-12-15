@@ -61,10 +61,12 @@ android {
         applicationId = "io.lorevpn"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.1.10"
+        versionCode = 12
+        versionName = "0.1.11"
         buildConfigField("String", "API_URL", quoted(providers.gradleProperty("vpnApiUrl").orElse("").get()))
         buildConfigField("String", "API_RELAY_IP", quoted(providers.gradleProperty("vpnApiRelayIp").orElse("").get()))
+        // Known addresses of the API server (deploy/api-endpoints.txt, set by CI), tried next to DNS.
+        buildConfigField("String", "API_ADDRESSES", quoted(providers.gradleProperty("vpnApiAddresses").orElse("").get()))
         // Self-update: base64 SubjectPublicKeyInfo of the manifest signing key (set by CI) and the release URL.
         buildConfigField("String", "UPDATE_PUBLIC_KEY", quoted(providers.gradleProperty("updatePublicKey").orElse("").get()))
         buildConfigField("String", "UPDATE_URL", quoted(providers.gradleProperty("updateUrl")

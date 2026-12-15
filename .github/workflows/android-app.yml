@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'deploy/api-endpoints.txt'
+      - 'tools/api-addresses.sh'
       - 'android-client/**'
       - 'assets/client/**'
       - 'tools/sign-update.sh'
@@ -43,6 +45,10 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      - name: Read API addresses
+        id: api
+        run: echo "addresses=$(bash "$GITHUB_WORKSPACE/tools/api-addresses.sh")" >> "$GITHUB_OUTPUT"
+
       - name: Read version
         id: version
         run: |
@@ -81,6 +87,7 @@ jobs:
         run: >
           gradle --no-daemon assembleRelease
           -PvpnApiUrl=${{ env.VPN_API_URL }}
+          "-PvpnApiAddresses=${{ steps.api.outputs.addresses }}"
           -PupdatePublicKey=${{ steps.signing.outputs.public_key }}
 
       - name: Check the APK signature

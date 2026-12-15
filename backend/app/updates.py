@@ -28,6 +28,8 @@ CHANNELS = {
     "windows": ("latest/download", "windows-update.json"),
     "linux": ("download/linux-latest", "linux-update.json"),
     "android": ("download/android-latest", "android-update.json"),
+    # Signed list of the API server's addresses (deploy/api-endpoints.txt): no parts, only the manifest.
+    "endpoints": ("download/api-endpoints", "api-endpoints.json"),
 }
 MANIFEST_LIMIT = 16 * 1024
 RELEASE_LIMIT = 320 * 1024 * 1024
@@ -76,6 +78,18 @@ def release_of(manifest):
     return payload
 
 
+def endpoints_of(manifest):
+    signed = json.loads(manifest)
+    payload = json.loads(base64.b64decode(signed["payload"], validate=True))
+    base64.b64decode(signed["signature"], validate=True)
+    addresses = payload["addresses"]
+    if (not isinstance(payload["host"], str) or not isinstance(payload["serial"], int) or payload["serial"] <= 0
+            or not isinstance(addresses, list) or not 0 < len(addresses) <= 8
+            or not all(isinstance(address, str) and len(address) <= 45 for address in addresses)):
+        raise ValueError("invalid_endpoints")
+    return payload
+
+
 def sync_channel(client, channel):
     """Copies one release if it changed. Returns True when a new release was mirrored."""
     path, manifest_name = CHANNELS[channel]
@@ -90,7 +104,11 @@ def sync_channel(client, channel):
         current = root / channel
         if (current / manifest_name).is_file() and (current / manifest_name).read_bytes() == manifest:
             return False
-        release = release_of(manifest)
+        if channel == "endpoints":
+            endpoints_of(manifest)
+            release = {"parts": [], "size": 0, "sha256": hashlib.sha256(b"").hexdigest(), "version": "endpoints"}
+        else:
+            release = release_of(manifest)
         digest = hashlib.sha256()
         size = 0
         for part in release["parts"]:
@@ -131,7 +149,7 @@ async def mirror_updates():
 
 
 @router.get("/updates/{channel}/{name}", include_in_schema=False)
-def update_file(channel: Literal["windows", "linux", "android"], name: str):
+def update_file(channel: Literal["windows", "linux", "android", "endpoints"], name: str):
     if not FILE.match(name):
         raise HTTPException(404, "not_found")
     path = mirror_root() / channel / name

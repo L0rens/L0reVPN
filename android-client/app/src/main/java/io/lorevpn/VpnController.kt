@@ -90,6 +90,14 @@ internal class VpnController(private val app: Application) {
     }
 
     init {
+        ApiEndpoints.load(app)
+        scope.launch {
+            // Learn new API server addresses (signed list) at start and every 6 hours.
+            while (true) {
+                runCatching { ApiEndpoints.refresh() }
+                delay(6 * 60 * 60 * 1000L)
+            }
+        }
         stateFlow.update {
             it.copy(autoReconnect = preferences.getBoolean("auto_reconnect", true), excludedApps = excludedApps().size)
         }
@@ -653,6 +661,8 @@ internal class VpnController(private val app: Application) {
             "tunnel_no_traffic" -> "Туннель запущен, но API L0reVPN не ответил."
             "tunnel_no_handshake" -> "VPN запущен, но сервер не ответил на рукопожатие."
             else -> if (nativeFailure != null) "Android не смог запустить туннель AmneziaWG (${nativeFailure.reason})."
+                else if (apiFailure == null && failure is java.io.InterruptedIOException)
+                    "Сервер L0reVPN не отвечает. Если интернет работает, напиши администратору в Telegram."
                 else "Не удалось выполнить запрос. Проверьте интернет и повторите."
         }
         stateFlow.update {

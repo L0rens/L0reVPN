@@ -13,19 +13,27 @@ internal static class ApiTransport
     {
         var system = CreateHandler();
         HttpMessageHandler handler = system;
-        if (Uri.TryCreate(origin, UriKind.Absolute, out var api) && api.Scheme == Uri.UriSchemeHttps
-            && IPAddress.TryParse(relayIp, out var relay))
+        if (Uri.TryCreate(origin, UriKind.Absolute, out var api) && api.Scheme == Uri.UriSchemeHttps)
         {
             var direct = CreateHandler();
             direct.UseProxy = false;
-            var relayed = CreateHandler();
-            relayed.UseProxy = false;
-            // TLS still uses the original API hostname, including certificate validation.
-            relayed.ConnectCallback = (context, cancellationToken) => OpenSocketAsync(
-                new IPEndPoint(relay, context.DnsEndPoint.Port), cancellationToken);
-            handler = new ApiRoutes(api, system, direct, relayed);
+            IPAddress.TryParse(relayIp, out var relay);
+            // Besides DNS, try every known address of the API server: a stale DNS record must not
+            // take the service down. TLS still uses the original API hostname, including certificate validation.
+            handler = new ApiRoutes(api, [system, direct],
+                () => ApiEndpoints.All().Concat(relay is null ? [] : [relay]).Distinct().ToArray(), Pinned);
         }
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
+    }
+
+    /// <summary>A handler that connects to a fixed address whatever DNS says about the API host.</summary>
+    internal static HttpMessageHandler Pinned(IPAddress address)
+    {
+        var handler = CreateHandler();
+        handler.UseProxy = false;
+        handler.ConnectCallback = (context, cancellationToken) => OpenSocketAsync(
+            new IPEndPoint(address, context.DnsEndPoint.Port), cancellationToken);
+        return handler;
     }
 
     [SupportedOSPlatform("windows")]
@@ -64,12 +72,11 @@ internal static class ApiTransport
             return handler;
         }
 
+        // Known server addresses first (the tunnel binds IPv4), then the relay, then whatever DNS says.
         var routes = new List<(ApiRoute, HttpMessageHandler)>();
-        if (api.IdnHost.Equals("dac3bd1e7d9350b4.c30.vm.mydomain.zone", StringComparison.OrdinalIgnoreCase))
-        {
-            routes.Add((ApiRoute.Direct, Route(IPAddress.Parse("132.243.254.202"))));
-            if (IPAddress.TryParse(relayIp, out var relay)) routes.Add((ApiRoute.Relay, Route(relay)));
-        }
+        foreach (var address in ApiEndpoints.All().Where(address => address.AddressFamily == AddressFamily.InterNetwork))
+            routes.Add((ApiRoute.Direct, Route(address)));
+        if (IPAddress.TryParse(relayIp, out var relay)) routes.Add((ApiRoute.Relay, Route(relay)));
         routes.Add((ApiRoute.Dns, Route(null)));
         return new HttpClient(new TunnelRoutes(api, routes.ToArray())) { Timeout = TimeSpan.FromSeconds(14) };
     }
@@ -105,12 +112,38 @@ internal sealed class ApiRoutes : HttpMessageHandler
 {
     private readonly Uri api;
     private readonly HttpMessageInvoker[] routes;
+    private readonly Func<IPAddress[]>? addresses;
+    private readonly Func<IPAddress, HttpMessageHandler>? pin;
+    private readonly Dictionary<IPAddress, HttpMessageInvoker> pinned = [];
     private HttpMessageInvoker? selected;
 
     internal ApiRoutes(Uri api, params HttpMessageHandler[] routes)
     {
         this.api = api;
         this.routes = routes.Select(handler => new HttpMessageInvoker(handler)).ToArray();
+    }
+
+    /// <param name="addresses">Known server addresses, read again before every route selection,
+    /// so a newly learned address is used without restarting the app.</param>
+    internal ApiRoutes(Uri api, HttpMessageHandler[] routes, Func<IPAddress[]> addresses, Func<IPAddress, HttpMessageHandler> pin)
+        : this(api, routes)
+    {
+        this.addresses = addresses;
+        this.pin = pin;
+    }
+
+    private HttpMessageInvoker[] Candidates()
+    {
+        if (addresses is null || pin is null) return routes;
+        IPAddress[] known;
+        try { known = addresses(); }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { known = []; }
+        lock (pinned)
+        {
+            foreach (var address in known)
+                if (!pinned.ContainsKey(address)) pinned[address] = new HttpMessageInvoker(pin(address));
+            return routes.Concat(known.Select(address => pinned[address])).ToArray();
+        }
     }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -138,7 +171,7 @@ internal sealed class ApiRoutes : HttpMessageHandler
     {
         using var probes = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         probes.CancelAfter(TimeSpan.FromSeconds(6));
-        var pending = routes.Select(route => ProbeAsync(route, probes.Token)).ToList();
+        var pending = Candidates().Select(route => ProbeAsync(route, probes.Token)).ToList();
         while (pending.Count != 0)
         {
             var finished = await Task.WhenAny(pending);
@@ -175,7 +208,10 @@ internal sealed class ApiRoutes : HttpMessageHandler
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
             foreach (var route in routes) route.Dispose();
+            lock (pinned) foreach (var route in pinned.Values) route.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

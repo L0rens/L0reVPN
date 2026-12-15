@@ -183,6 +183,7 @@ internal sealed class UpdateFeed
     internal UpdateFeed(params (Uri Base, HttpClient Client)[] sources) => this.sources.AddRange(sources);
 
     internal IReadOnlyList<Uri> Sources => sources.Select(source => source.Base).ToList();
+    internal IReadOnlyList<(Uri Base, HttpClient Client)> SourceClients => sources.ToList();
 
     private static bool Recoverable(Exception problem, CancellationToken ct) => !ct.IsCancellationRequested &&
         problem is HttpRequestException or IOException or OperationCanceledException or InvalidDataException

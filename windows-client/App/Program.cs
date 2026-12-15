@@ -114,10 +114,16 @@ internal sealed class LoreApp : Application
             async void CheckUpdate(object? sender, EventArgs args)
             {
                 window.Opened -= CheckUpdate;
+                // Learn new API server addresses (signed list) in the background.
+                _ = Task.Run(() => ApiEndpoints.RefreshAsync(CancellationToken.None));
                 await window.CheckWindowsUpdateAsync();
                 // The client usually lives in the tray for days, so keep checking for new releases.
                 var timer = new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromHours(6) };
-                timer.Tick += async (_, _) => await window.CheckWindowsUpdateAsync();
+                timer.Tick += async (_, _) =>
+                {
+                    _ = Task.Run(() => ApiEndpoints.RefreshAsync(CancellationToken.None));
+                    await window.CheckWindowsUpdateAsync();
+                };
                 timer.Start();
             }
             window.Opened += CheckUpdate;

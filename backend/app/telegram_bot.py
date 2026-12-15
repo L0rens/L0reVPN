@@ -16,6 +16,8 @@ LOG = logging.getLogger(__name__)
 ADMIN_ROOT = "/admin"
 OFFSET_MAX_AGE = timedelta(days=6).total_seconds()
 REPORT_INTERVAL = 20
+API_WATCH_INTERVAL = 600
+API_ALERT_REPEAT = 6 * 3600
 TEXT_LIMIT = 4000
 PLATFORMS = {"windows": "Windows", "linux": "Linux", "android": "Android"}
 MEMBER_START = "Привет! Аккаунт L0reVPN выдаёт администратор. В приложении войди с логином и паролем, которые он тебе передаст."
@@ -154,6 +156,10 @@ class BotCommands:
             node_owner = next(iter(allowed_ids))
         self.node_owner = node_owner
         self.pending_deletions = {}
+        # Public API hostname (VPN_API_HOST): checked against DNS by watch_api.
+        self.api_host = ""
+        self.api_alert = None
+        self.api_alerted_at = 0.0
 
     def handle(self, update):
         message = update.get("message", {})
@@ -247,6 +253,40 @@ class BotCommands:
             except (AdminError, httpx.HTTPError, KeyError, TypeError, ValueError):
                 LOG.warning("Could not mark a problem report as delivered")
                 return
+
+    def watch_api(self, telegram, check=None, now=None):
+        """Warn the administrators when an address that DNS gives for the API does not reach this server."""
+        if not self.api_host:
+            return
+        from .dns_watch import check as default_check
+        failing, checked = (check or default_check)(self.api_host)
+        now = time.monotonic() if now is None else now
+        failing = tuple(sorted(failing))
+        if failing:
+            if failing == self.api_alert and now - self.api_alerted_at < API_ALERT_REPEAT:
+                return
+            text = (
+                f"⚠️ API L0reVPN не отвечает по адресу из DNS: {', '.join(failing)}\n"
+                f"Хост: {self.api_host}\n"
+                "Приложения, которые идут по этому адресу, не могут войти и подключиться. "
+                "Новые версии клиентов попробуют и запасные адреса, старые — нет.\n\n"
+                "Что сделать: поправь A/AAAA-запись у хостера на текущий IP сервера "
+                "и проверь deploy/api-endpoints.txt в репозитории."
+            )
+        elif self.api_alert:
+            text = f"✅ API снова отвечает по всем адресам из DNS: {', '.join(checked)}"
+        else:
+            return
+        delivered = False
+        for chat_id in self.report_recipients():
+            try:
+                telegram.send(chat_id, text)
+                delivered = True
+            except (httpx.HTTPError, ValueError, KeyError):
+                LOG.warning("An API address alert could not be delivered")
+        if delivered:
+            self.api_alert = failing or None
+            self.api_alerted_at = now
 
     def dispatch(self, command, args, user_id):
         if command in ("/start", "/help"):
@@ -443,10 +483,17 @@ def run(telegram, commands, offset_path):
         last_update = offset_path.stat().st_mtime
     LOG.info("Telegram bot started")
     next_reports = 0.0
+    next_api_check = time.monotonic() + 60
     while True:
         if time.monotonic() >= next_reports:
             next_reports = time.monotonic() + REPORT_INTERVAL
             commands.deliver_reports(telegram)
+        if time.monotonic() >= next_api_check:
+            next_api_check = time.monotonic() + API_WATCH_INTERVAL
+            try:
+                commands.watch_api(telegram)
+            except Exception:  # The watchdog must never stop the bot.
+                LOG.exception("API address check failed")
         if commands.enrollment:
             commands.enrollment.expire()
         # Telegram may choose a new update ID sequence after a week without updates.
@@ -519,7 +566,9 @@ def main():
 
             installer = Provisioner(offset_path.parent, Path("/opt/lorevpn-node"), installer_api)
             enrollment = EnrollmentFlow(installer, telegram)
-        run(telegram, BotCommands(AdminApi(admin_client, login, password), admin_ids, tz, enrollment, node_owner), offset_path)
+        commands = BotCommands(AdminApi(admin_client, login, password), admin_ids, tz, enrollment, node_owner)
+        commands.api_host = os.getenv("VPN_API_HOST", "").strip()
+        run(telegram, commands, offset_path)
 
 
 if __name__ == "__main__":

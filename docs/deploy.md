@@ -122,3 +122,37 @@ GitHub заблокирован в России, поэтому API-сервер
 curl -fsS https://<VPN_API_HOST>/api/updates/windows/windows-update.json | head -c 200
 docker compose --env-file .env.production -f docker-compose.production.yml logs backend | grep -i mirror
 ```
+
+## Адрес API-сервера и смена его IP
+
+Клиенты (Windows и Linux с 1.1.18, Android с 0.1.11) обращаются к API не только
+по DNS-имени `VPN_API_HOST`, но и параллельно по известным адресам сервера.
+Отвечает первый, который ответил. TLS-сертификат всё равно проверяется по имени,
+поэтому адрес решает только, куда идёт соединение. Устаревшая или ошибочная
+A/AAAA-запись больше не отключает всех пользователей.
+
+Известные адреса берутся из двух мест:
+
+- `deploy/api-endpoints.txt` в репозитории: CI вшивает их в сборки;
+- подписанный список `api-endpoints.json` (релиз `api-endpoints`, тот же ключ
+  `UPDATE_SIGNING_KEY`, что у обновлений). Приложения забирают его при запуске и
+  раз в 6 часов с зеркала `/api/updates/endpoints/` и с GitHub, так что новый IP
+  доходит до уже установленных клиентов без новой версии.
+
+Если у сервера сменился IP:
+
+1. Добавь новый адрес в `deploy/api-endpoints.txt` (старый оставь, пока DNS не
+   исправлен) и запушь в `main`. CI опубликует подписанный список и пересоберёт
+   приложения.
+2. Исправь A/AAAA-запись `VPN_API_HOST` у хостера на новый IP.
+3. Проверь с любого компьютера:
+   `curl -sS -o /dev/null -w '%{http_code}\n' https://<VPN_API_HOST>/healthz` → `200`.
+
+Telegram-бот раз в 10 минут проверяет каждый адрес, который DNS отдаёт для
+`VPN_API_HOST`, и пишет администраторам, если какой-то из них не отвечает
+(и ещё раз, когда всё починилось). Бот берёт `VPN_API_HOST` из `.env.production`,
+поэтому запускай compose с обоими файлами:
+
+```sh
+docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.telegram.yml up --build -d --wait
+```

@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'deploy/api-endpoints.txt'
+      - 'tools/api-addresses.sh'
       - 'windows-client/App/**'
       - 'windows-client/Core/**'
       - 'linux-client/**'
@@ -39,6 +41,10 @@ jobs:
         with:
           go-version: 'stable'
           cache: false
+
+      - name: Read API addresses
+        id: api
+        run: echo "addresses=$(bash "$GITHUB_WORKSPACE/tools/api-addresses.sh")" >> "$GITHUB_OUTPUT"
 
       - name: Read version
         id: version
@@ -80,6 +86,7 @@ jobs:
         run: >
           dotnet publish windows-client/App/LoreVpn.App.csproj -c Release -r linux-x64 --self-contained true
           -p:VpnApiUrl=${{ env.VPN_API_URL }}
+          "-p:VpnApiAddresses=${{ steps.api.outputs.addresses }}"
           -p:UpdatePublicKey=${{ steps.signing.outputs.public_key }}
           -o linux-client/publish/app
 

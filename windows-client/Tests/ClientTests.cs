@@ -211,6 +211,29 @@ public sealed class ClientTests
         Assert.Equal(ups, tunnel.Requests.Count(r => r.Action == "up"));
     }
 
+    [Fact]
+    public async Task AutoReconnectStopsWhenTheNodeWasRemovedFromTheCatalog()
+    {
+        var tunnel = new MockBroker { FailUps = 1 };
+        var server = new MockApi();
+        var client = new VpnController(new TestSecrets(), tunnel, new HttpClient(server));
+        await client.LoginAsync("https://api.vpn.test", "member", "test", default);
+        await client.ConnectAsync(ServerId, default);
+        Assert.NotNull(client.Current.RetryAt);
+
+        // The administrator recreated the nodes: the old one is gone from the catalog.
+        server.NoServers = true;
+        var ups = tunnel.Requests.Count(r => r.Action == "up");
+        await client.WakeAsync(default);
+        Assert.Equal(ups, tunnel.Requests.Count(r => r.Action == "up"));
+        Assert.Null(client.Current.RetryAt);
+        Assert.Equal(VpnStage.Disconnected, client.Current.Stage);
+        Assert.Empty(client.Current.Nodes!);
+        Assert.Contains("больше нет", client.Current.Message);
+        await client.TickAsync(default);
+        Assert.Equal(ups, tunnel.Requests.Count(r => r.Action == "up"));
+    }
+
     private sealed class MockBroker : ILocalBroker
     {
         public List<BrokerRequest> Requests { get; } = [];
@@ -239,7 +262,7 @@ public sealed class ClientTests
     {
         public string wireKey = Lease().ServerPublicKey;
         public string Endpoint = "lt.vpn.test:51820";
-        public bool FailHeartbeatOnce, FailHeartbeatTwice, DenyValidation, AlternativeListed;
+        public bool FailHeartbeatOnce, FailHeartbeatTwice, DenyValidation, AlternativeListed, NoServers;
         private int sessions;
         public string Status = "active";
         public List<(string Path, bool Authorized)> Requests { get; } = [];
@@ -264,6 +287,7 @@ public sealed class ClientTests
                 "/api/auth/login" => new { AccessToken = "access", RefreshToken = "refresh" },
                 "/api/me" => new Account(AccountId, "test-member"),
                 "/api/me/subscription" => new VpnSubscription(Status, DateTimeOffset.UtcNow.AddDays(1)),
+                "/api/servers" when NoServers => Array.Empty<VpnNode>(),
                 "/api/servers" when AlternativeListed => new VpnNode[] {
                     new(ServerId, "Same", "FI", "Helsinki", "online"),
                     new(Alternative, "Same", "FI", "Helsinki", "online") },
