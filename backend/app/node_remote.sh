@@ -74,6 +74,11 @@ if command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active$'
     ufw allow 51820/udp
     ufw allow 51820/tcp
 fi
+if [ -n "${API_UPSTREAM:-}" ]; then
+    # Apps whose provider blocks the API server reach it through this node (deploy/api-endpoints.txt).
+    stage=api_relay
+    bash "$work/api-relay.sh" "$API_UPSTREAM"
+fi
 stage=relay
 if ! id lorevpn-link >/dev/null 2>&1; then
     useradd --system --user-group --home-dir /var/lib/lorevpn-link --shell /bin/sh \

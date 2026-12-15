@@ -15,6 +15,8 @@ services:
     environment:
       # The bot warns the administrators when DNS for this host points away from the server.
       VPN_API_HOST: ${VPN_API_HOST:-}
+      # New VPN nodes forward TCP 443 to this IP of the API server (vpn-server/api-relay.sh).
+      VPN_API_UPSTREAM: ${VPN_API_UPSTREAM:-}
     volumes:
       - telegram_state:/var/lib/lorevpn-bot
     depends_on:

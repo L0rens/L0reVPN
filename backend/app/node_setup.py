@@ -5,6 +5,7 @@ import hmac
 import io
 import ipaddress
 import json
+import logging
 import os
 import re
 import select
@@ -27,6 +28,7 @@ class SetupFailure(Exception):
     pass
 
 
+LOG = logging.getLogger(__name__)
 INSTALL_FAILURES = {
     b"platform": "На VPS нужен Ubuntu с настроенным маршрутом IPv4.",
     b"existing_config": "На VPS осталась неполная установка L0reVPN.",
@@ -38,6 +40,7 @@ INSTALL_FAILURES = {
     b"initial_setup": "На VPS прервалась первичная настройка интерфейса VPN и его служб.",
     b"firewall": "На VPS не удалось открыть UDP-порт VPN в локальном файрволе.",
     b"relay": "На VPS не удалось настроить SSH-доступ к агенту.",
+    b"api_relay": "На VPS не удалось запустить пересылку API (TCP 443).",
     b"tunnel": "VPN-интерфейс не запустился или слушает другой порт.",
     b"wg-quick@l0revpn": "Служба VPN-интерфейса не запустилась.",
     b"agent": "Служба агента L0reVPN не запустилась.",
@@ -164,13 +167,25 @@ def open_ssh(address, fingerprint, timeout):
         raise
 
 
-def remote_install(transport, archive, username, pool, relay_key, protocol):
+def api_upstream():
+    """IP of the main API server that new nodes forward TCP 443 to (VPN_API_UPSTREAM), or ''."""
+    value = os.getenv("VPN_API_UPSTREAM", "").strip()
+    try:
+        return str(ipaddress.ip_address(value)) if value else ""
+    except ValueError:
+        LOG.warning("VPN_API_UPSTREAM is not an IP address; new nodes get no API relay")
+        return ""
+
+
+def remote_install(transport, archive, username, pool, relay_key, protocol, upstream=None):
     with transport.open_session(timeout=10) as channel:
         channel.settimeout(30)
         channel.exec_command('bash -se' if username == 'root' else 'sudo -n bash -se')
         encoded = base64.b64encode(archive).decode()
         install = Path(__file__).with_name('node_remote.sh').read_text(encoding='utf-8')
-        header = f'POOL={pool}\nPROTOCOL={shlex.quote(protocol)}\nRELAY_KEY={shlex.quote(relay_key)}\nNODE_ARCHIVE={encoded}\n'
+        upstream = api_upstream() if upstream is None else upstream
+        header = (f'POOL={pool}\nPROTOCOL={shlex.quote(protocol)}\nRELAY_KEY={shlex.quote(relay_key)}\n'
+                  f'API_UPSTREAM={shlex.quote(upstream)}\nNODE_ARCHIVE={encoded}\n')
         channel.sendall((header + install).encode())
         channel.shutdown_write()
         deadline = time.monotonic() + 900
@@ -333,7 +348,7 @@ class Provisioner:
                 path = f'/servers/{node_id}'
                 buffer = io.BytesIO()
                 with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
-                    for entry in ('setup-ubuntu.sh', 'agent.py', 'latency.py', 'systemd'):
+                    for entry in ('setup-ubuntu.sh', 'agent.py', 'latency.py', 'api-relay.sh', 'systemd'):
                         archive.add(self.source / entry, arcname=entry)
                     if protocol == 'amneziawg':
                         for entry in ('install-awg-tools.sh', 'amneziawg-go'):

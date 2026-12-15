@@ -1,4 +1,5 @@
 import base64
+import os
 import hashlib
 import socket
 import tempfile
@@ -12,7 +13,8 @@ from zoneinfo import ZoneInfo
 import httpx
 import paramiko
 
-from app.node_setup import Enrollment, EnrollmentFlow, Provisioner, SetupFailure, open_ssh, parse_answer, remote_install
+from app.node_setup import (Enrollment, EnrollmentFlow, Provisioner, SetupFailure, api_upstream, open_ssh, parse_answer,
+                            remote_install)
 from app.telegram_bot import BotCommands
 
 
@@ -98,6 +100,24 @@ class EnrollmentTest(unittest.TestCase):
 
         self.assertIn("Подсеть узла", str(error.exception))
         self.assertNotIn("private output", str(error.exception))
+
+    def test_new_nodes_get_the_api_relay_when_an_upstream_is_set(self):
+        transport = MagicMock()
+        channel = transport.open_session.return_value.__enter__.return_value
+        channel.exit_status_ready.return_value = True
+        channel.recv_ready.side_effect = lambda: not channel.recv.called
+        channel.recv_stderr_ready.return_value = False
+        channel.recv.return_value = b"LOREVPN_INSTALL_FAILED api_relay\n"
+        channel.recv_exit_status.return_value = 1
+        with patch.dict(os.environ, {"VPN_API_UPSTREAM": "104.143.207.93"}):
+            with self.assertRaises(SetupFailure) as error:
+                remote_install(transport, b"", "root", 6, "public key", "amneziawg")
+        sent = channel.sendall.call_args[0][0].decode()
+        self.assertIn("API_UPSTREAM=104.143.207.93\n", sent)
+        self.assertIn('bash "$work/api-relay.sh" "$API_UPSTREAM"', sent)
+        self.assertIn("пересылку API", str(error.exception))
+        with patch.dict(os.environ, {"VPN_API_UPSTREAM": "not-an-ip; reboot"}):
+            self.assertEqual(api_upstream(), "")
 
     def test_api_reaches_agent_through_unix_socket_and_ssh(self):
         with tempfile.TemporaryDirectory() as directory:

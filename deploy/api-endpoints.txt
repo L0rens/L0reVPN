@@ -9,4 +9,9 @@
 #      installed apps pick up from the API mirror or GitHub within 6 hours;
 #   2. fix the A/AAAA record of the API hostname at the hoster.
 104.143.207.93
+# VPN nodes that forward TCP 443 to the API server (vpn-server/api-relay.sh), for providers that block
+# the API server's own IP. Add a node here after running the relay on it; remove it when the node goes.
+185.178.73.149
+217.60.36.143
+31.58.79.36
 2605:e440:17::20
