@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from app import dns_watch, updates
+from app import dns_watch
 from app.telegram_bot import BotCommands
 
 
@@ -61,37 +61,3 @@ class ApiAddressWatch(unittest.TestCase):
         outbox = Outbox()
         commands.watch_api(outbox, check=lambda host: (["x"], []))
         self.assertEqual(outbox.messages, [])
-
-
-class EndpointsMirror(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
-        environment = patch.dict(os.environ, {"UPDATE_MIRROR_DIR": str(self.root),
-                                              "UPDATE_SOURCE": "https://github.test/L0rens/L0reVPN/releases"})
-        environment.start()
-        self.addCleanup(environment.stop)
-
-    def manifest(self, **payload):
-        return json.dumps({"payload": base64.b64encode(json.dumps(payload).encode()).decode(),
-                           "signature": base64.b64encode(b"signature").decode()}).encode()
-
-    def test_mirrors_the_signed_address_list(self):
-        document = self.manifest(host="api.vpn.test", serial=5, addresses=["104.143.207.93"])
-
-        def serve(request):
-            if request.url.path.endswith("/download/api-endpoints/api-endpoints.json"):
-                return httpx.Response(200, content=document)
-            return httpx.Response(404)
-
-        with httpx.Client(transport=httpx.MockTransport(serve)) as client:
-            self.assertTrue(updates.sync_channel(client, "endpoints"))
-            self.assertFalse(updates.sync_channel(client, "endpoints"))
-        self.assertEqual((self.root / "endpoints" / "api-endpoints.json").read_bytes(), document)
-
-    def test_rejects_a_malformed_list(self):
-        with self.assertRaises((ValueError, KeyError)):
-            updates.endpoints_of(self.manifest(host="api.vpn.test", serial=0, addresses=["1.2.3.4"]))
-        with self.assertRaises((ValueError, KeyError)):
-            updates.endpoints_of(self.manifest(host="api.vpn.test", serial=1, addresses=[]))

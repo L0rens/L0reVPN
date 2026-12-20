@@ -7,7 +7,6 @@ on:
       - 'deploy/api-endpoints.txt'
       - 'tools/api-addresses.sh'
       - 'windows-client/**'
-      - 'tools/sign-update.sh'
       - 'assets/client/**'
       - '.github/workflows/windows-installer.yml'
   workflow_dispatch:
@@ -52,29 +51,11 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Building L0reVPN $version"
 
-      - name: Load the update signing key
-        id: signing
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: |
-          if [ -z "$UPDATE_SIGNING_KEY" ]; then
-            echo "::warning::Secret UPDATE_SIGNING_KEY is not set: this build will not update itself and no update manifest is published."
-            echo "public_key=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          umask 077
-          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update-key.pem"
-          openssl pkey -in "$RUNNER_TEMP/update-key.pem" -noout
-          public_key=$(openssl pkey -in "$RUNNER_TEMP/update-key.pem" -pubout -outform DER | base64 -w0)
-          echo "public_key=$public_key" >> "$GITHUB_OUTPUT"
-          echo "Update public key: $public_key"
-
       - name: Publish App
         run: >
           dotnet publish App/LoreVpn.App.csproj -c Release -r win-x64 --self-contained true
           -p:EnableWindowsTargeting=true -p:VpnApiUrl=${{ env.VPN_API_URL }}
           "-p:VpnApiAddresses=${{ steps.api.outputs.addresses }}"
-          -p:UpdatePublicKey=${{ steps.signing.outputs.public_key }}
           -o publish/app
 
       - name: Publish Service
@@ -120,14 +101,6 @@ jobs:
           ls -la ../L0reVPN-Setup.exe
           sha256sum ../L0reVPN-Setup.exe
 
-      - name: Sign the update manifest
-        if: steps.signing.outputs.public_key != ''
-        env:
-          UPDATE_KEY_FILE: ${{ runner.temp }}/update-key.pem
-        run: |
-          bash ../tools/sign-update.sh L0reVPN-Setup.exe "${{ steps.version.outputs.version }}" windows-update.json update
-          rm -f "$UPDATE_KEY_FILE"
-
       - uses: actions/upload-artifact@v4
         with:
           name: L0reVPN-Setup-${{ steps.version.outputs.version }}
@@ -141,6 +114,5 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: |
             windows-client/L0reVPN-Setup.exe
-            windows-client/update/*
           overwrite_files: true
           make_latest: true

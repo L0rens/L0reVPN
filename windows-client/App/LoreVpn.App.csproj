@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <AssemblyName>LoreVpn</AssemblyName>
-    <Version>1.1.19</Version>
+    <Version>1.1.20</Version>
     <ApplicationIcon>icon.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
@@ -16,9 +16,6 @@
     <AssemblyMetadata Include="L0reVpn.ApiRelayIp" Value="$(VpnApiRelayIp)" />
     <!-- Known addresses of the API server (deploy/api-endpoints.txt, set by CI), tried next to DNS. -->
     <AssemblyMetadata Include="L0reVpn.ApiAddresses" Value="$(VpnApiAddresses)" />
-    <!-- Base64 SubjectPublicKeyInfo of the P-256 key that signs windows-update.json (set by CI). -->
-    <AssemblyMetadata Include="L0reVpn.UpdatePublicKey" Value="$(UpdatePublicKey)" />
-    <AssemblyMetadata Include="L0reVpn.UpdateUrl" Value="$(UpdateUrl)" />
     <AvaloniaResource Include="Fonts/**" />
     <EmbeddedResource Include="icon.png" />
     <None Update="icon.png;icon-32.png" CopyToPublishDirectory="PreserveNewest" />

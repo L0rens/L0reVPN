@@ -85,6 +85,50 @@ public sealed class SplitTunnelTests
     }
 
     [Fact]
+    public void SplitTunnellingNeverTurnsOnTheServiceKillSwitch()
+    {
+        // amneziawg-windows blocks everything outside the tunnel when AllowedIPs holds 0.0.0.0/0 or ::/0.
+        var lease = new ClientLease(Guid.NewGuid(), Guid.NewGuid(), "198-51-100-7.sslip.io:51820",
+            WireContract.DerivePublicKey(WireContract.GenerateKey()), ["10.1.0.2/32", "fd64:7669:7076:1::2/128"],
+            ["0.0.0.0/0", "::/0"], ["10.1.0.1"], 25, DateTimeOffset.UtcNow.AddSeconds(90));
+        foreach (var allowed in new[]
+        {
+            WireContract.AllowedIps(lease, exclusions: SplitTunnel.Validate(["10.0.0.0/8"])),
+            WireContract.AllowedIps(lease, split: true),
+            WireContract.AllowedIps(lease, excludeServer: false, split: true),
+            SplitTunnel.AllowedIps(null, [], split: true),
+        })
+        {
+            var pieces = allowed.Split(", ");
+            Assert.DoesNotContain("0.0.0.0/0", pieces);
+            Assert.DoesNotContain("::/0", pieces);
+            Assert.Contains("::/1", pieces);
+            Assert.Contains("8000::/1", pieces);
+            Assert.True(IPNetworkCovers(pieces, "2a00:1450::1"));
+            Assert.True(IPNetworkCovers(pieces, "8.8.8.8"));
+        }
+        Assert.Equal("0.0.0.0/1, 128.0.0.0/1, ::/1, 8000::/1", SplitTunnel.AllowedIps(null, [], split: true));
+        Assert.DoesNotContain("::/0", WireContract.Config(lease, WireContract.GenerateKey(), useLiteralSslipAddress: true,
+            split: true));
+        // Without split tunnelling the kill-switch stays available.
+        Assert.Equal("0.0.0.0/0, ::/0", WireContract.AllowedIps(lease, excludeServer: false));
+        Assert.Contains("::/0", WireContract.AllowedIps(lease).Split(", "));
+    }
+
+    private static bool IPNetworkCovers(string[] pieces, string address) =>
+        pieces.Any(piece => IPNetwork.Parse(piece).Contains(IPAddress.Parse(address)));
+
+    [Fact]
+    public void NewAddressesAreRoutableOutsideUnlessATunnelRouteIsAsSpecific()
+    {
+        var allowed = SplitTunnel.AllowedIps(IPAddress.Parse("198.51.100.7"), SplitTunnel.Validate(["203.0.113.9/32"]), split: true);
+        Assert.True(SplitTunnel.RoutableOutside(allowed, IPAddress.Parse("93.184.216.34"), 32));
+        // 203.0.113.8/32 is a tunnel route of its own next to the excluded 203.0.113.9.
+        Assert.False(SplitTunnel.RoutableOutside(allowed, IPAddress.Parse("203.0.113.8"), 32));
+        Assert.False(SplitTunnel.RoutableOutside(allowed, IPAddress.Parse("198.51.100.0"), 24));
+    }
+
+    [Fact]
     public void RetryBackOffGrowsAndIsCapped()
     {
         Assert.Equal(TimeSpan.FromSeconds(10), VpnController.RetryDelay(1));

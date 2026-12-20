@@ -51,6 +51,9 @@ private val replyTime = Regex("""\btime[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms""")
 /** Resolvers used inside the tunnel on every platform (same as the Windows client). */
 internal const val TUNNEL_DNS = "1.1.1.1, 1.0.0.1"
 
+/** Shown when the L0reVPN server could not be reached; cleared by the next successful refresh. */
+internal const val NO_CONNECTION = "Нет связи с сервером L0reVPN. Проверь интернет и повтори."
+
 class VpnApp : Application() {
     internal val controller by lazy { VpnController(this) }
 }
@@ -90,14 +93,6 @@ internal class VpnController(private val app: Application) {
     }
 
     init {
-        ApiEndpoints.load(app)
-        scope.launch {
-            // Learn new API server addresses (signed list) at start and every 6 hours.
-            while (true) {
-                runCatching { ApiEndpoints.refresh() }
-                delay(6 * 60 * 60 * 1000L)
-            }
-        }
         stateFlow.update {
             it.copy(autoReconnect = preferences.getBoolean("auto_reconnect", true), excludedApps = excludedApps().size)
         }
@@ -254,6 +249,26 @@ internal class VpnController(private val app: Application) {
     }
 
     fun refresh() = submit { loadCatalog() }
+
+    /**
+     * The periodic catalog refresh. A network hiccup here is only noted: the next refresh, the heartbeat or
+     * auto-reconnect follow by themselves, and an error every few minutes would only alarm the user.
+     * An expired session or VIP still takes effect.
+     */
+    fun refreshQuietly() = scope.launch {
+        exclusive.withLock {
+            try {
+                loadCatalog()
+                if (state.value.error == NO_CONNECTION) stateFlow.update { it.copy(error = null) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                val api = failure as? ApiFailure
+                if (api != null && (api.code == 401 || api.detail.startsWith("vip_"))) applyFailure(failure)
+                else note("background_refresh ${api?.let { "${it.code}_${it.detail}" } ?: failure.javaClass.simpleName}")
+            }
+        }
+    }
 
     fun devices() = submit {
         val rows = (api().authorized("me/devices") as JSONArray).objects().map {
@@ -658,12 +673,11 @@ internal class VpnController(private val app: Application) {
             "device_revoked", "device_registration_denied", "peer_revoked", "peer_unavailable" -> "Доступ устройства отозван или сеанс закончился."
             "rate_limit" -> "Слишком много запросов. Повторите через минуту."
             "server_unavailable", "server_not_found" -> "Сервер недоступен. Выберите другой или повторите позже."
-            "tunnel_no_traffic" -> "Туннель запущен, но API L0reVPN не ответил."
-            "tunnel_no_handshake" -> "VPN запущен, но сервер не ответил на рукопожатие."
+            "server_full" -> "Узел заполнен. Выбери другой узел."
+            "tunnel_no_traffic" -> "VPN поднялся, но связь через него не проверилась. Выбери другой узел или повтори."
+            "tunnel_no_handshake" -> "Узел не ответил. Выбери другой узел или повтори позже."
             else -> if (nativeFailure != null) "Android не смог запустить туннель AmneziaWG (${nativeFailure.reason})."
-                else if (apiFailure == null && failure is java.io.InterruptedIOException)
-                    "Сервер L0reVPN не отвечает. Если интернет работает, напиши администратору в Telegram."
-                else "Не удалось выполнить запрос. Проверьте интернет и повторите."
+                else NO_CONNECTION
         }
         stateFlow.update {
             it.copy(error = message, stage = when {

@@ -105,6 +105,47 @@ class VPN(unittest.TestCase):
             for device in devices:
                 self.call("DELETE", f"/me/devices/{device}", status=204)
 
+    def test_server_user_limit_set_by_the_administrators(self):
+        server = next(row for row in self.call("GET", "/servers") if row["country"] == "LT")
+        with connect() as db:
+            password_hash = db.execute("SELECT password_hash FROM users WHERE login = 'vip@vpn.test'").fetchone()["password_hash"]
+            second = db.execute(
+                """INSERT INTO users (login, password_hash, role, status) VALUES ('limit@vpn.test', %s, 'vip_user', 'active')
+                   ON CONFLICT (login) DO UPDATE SET status = 'active' RETURNING id""",
+                (password_hash,),
+            ).fetchone()["id"]
+            db.execute(
+                """INSERT INTO subscriptions (user_id, status, starts_at, expires_at)
+                   SELECT %s, 'active', now() - interval '1 day', now() + interval '30 days'
+                   WHERE NOT EXISTS (SELECT 1 FROM subscriptions WHERE user_id = %s)""",
+                (second, second),
+            )
+        other = self.login("limit")
+        mine = self.new_device()["id"]
+        theirs = self.client.post("/devices/register", headers=other, json={
+            "device_name": "Second", "platform": "android",
+            "public_key": base64.b64encode(os.urandom(32)).decode(),
+        }).json()["id"]
+        try:
+            with connect() as db:
+                db.execute("UPDATE vpn_servers SET max_users = 1 WHERE id = %s", (server["id"],))
+            self.provision(mine, server["id"])
+            listed = next(row for row in self.call("GET", "/servers", headers=other) if row["id"] == server["id"])
+            self.assertTrue(listed["is_full"])
+            self.assertEqual(listed["max_users"], 1)
+            refused = self.call("POST", f"/devices/{theirs}/provision", {"server_id": server["id"]}, headers=other, status=409)
+            self.assertEqual(refused["detail"], "server_full")
+            # The person already on the server keeps reconnecting.
+            self.provision(mine, server["id"])
+            with connect() as db:
+                db.execute("UPDATE vpn_servers SET max_users = NULL WHERE id = %s", (server["id"],))
+            self.call("POST", f"/devices/{theirs}/provision", {"server_id": server["id"]}, headers=other)
+        finally:
+            with connect() as db:
+                db.execute("UPDATE vpn_servers SET max_users = NULL WHERE id = %s", (server["id"],))
+            self.call("DELETE", f"/me/devices/{mine}", status=204)
+            self.client.delete(f"/me/devices/{theirs}", headers=other)
+
     def test_switch_address_change_and_revoke(self):
         servers = self.call("GET", "/servers")
         first = next(server for server in servers if server["country"] == "LT")

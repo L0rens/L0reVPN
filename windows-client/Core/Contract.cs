@@ -15,7 +15,7 @@ public sealed record VpnSubscription(string Status, DateTimeOffset? ExpiresAt, D
 }
 public sealed record VpnNode(Guid Id, string Name, string Country, string City, string Status,
     int? ConnectedUsers = null, string Protocol = "wireguard", string? CurrentIp = null, long? VpnTrafficBps = null,
-    int? WireguardPort = null)
+    int? WireguardPort = null, bool IsFull = false)
 {
     [JsonIgnore]
     public int? PingMs { get; init; }
@@ -114,8 +114,10 @@ public static class WireContract
     /// <param name="excludeServer">Route everything except the server through the tunnel. Needed when the
     /// server has no pinned host route outside the tunnel; it also turns off the AmneziaWG kill-switch.</param>
     /// <param name="exclusions">Validated prefixes that bypass the tunnel (split tunnelling).</param>
+    /// <param name="split">Something must leave outside the tunnel (excluded sites or programs): keep the
+    /// service's kill-switch off, which needs AllowedIPs without 0.0.0.0/0 and ::/0.</param>
     public static string Config(ClientLease lease, string privateKey, bool useLiteralSslipAddress = false, int? mtu = null,
-        bool excludeServer = true, IReadOnlyList<(IPAddress Network, int Length)>? exclusions = null)
+        bool excludeServer = true, IReadOnlyList<(IPAddress Network, int Length)>? exclusions = null, bool split = false)
     {
         ValidateExpiry(lease.LeaseExpiresAt);
         if (!ValidKey(privateKey) || !ValidKey(lease.ServerPublicKey) || !ValidEndpoint(lease.Endpoint) ||
@@ -137,11 +139,21 @@ public static class WireContract
             [Peer]
             PublicKey = {lease.ServerPublicKey}
             Endpoint = {endpoint}
-            AllowedIPs = {(excludeServer || exclusions is { Count: > 0 }
-                ? SplitTunnel.AllowedIps(excludeServer ? EndpointAddress(endpoint) : null, exclusions ?? []) : "0.0.0.0/0, ::/0")}
+            AllowedIPs = {AllowedIps(lease, excludeServer, exclusions, split, useLiteralSslipAddress)}
             PersistentKeepalive = 25
 
             """;
+    }
+
+    /// <summary>The AllowedIPs line that <see cref="Config"/> writes.</summary>
+    public static string AllowedIps(ClientLease lease, bool excludeServer = true,
+        IReadOnlyList<(IPAddress Network, int Length)>? exclusions = null, bool split = false, bool useLiteralSslipAddress = true)
+    {
+        split = split || exclusions is { Count: > 0 };
+        var endpoint = useLiteralSslipAddress ? LiteralSslipEndpoint(lease.Endpoint) : lease.Endpoint;
+        return excludeServer || split
+            ? SplitTunnel.AllowedIps(excludeServer ? EndpointAddress(endpoint) : null, exclusions ?? [], split)
+            : "0.0.0.0/0, ::/0";
     }
 
     /// <summary>

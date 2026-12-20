@@ -97,6 +97,9 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
                             SplitTunnel.Validate(request.Exclusions), SplitTunnelDriver.Validate(request.Apps),
                             requestTimeout.Token);
                         break;
+                    case "exclude" when request.Exclusions is not null && installed:
+                        await ExtendExclusionsAsync(SplitTunnel.Validate(request.Exclusions), requestTimeout.Token);
+                        break;
                     case "renew" when request.ExpiresAt is { } expiry && installed:
                         WireContract.ValidateExpiry(expiry);
                         expiresAt = expiry;
@@ -120,6 +123,7 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
                     "wireguard_handshake_timeout" => "broker_windows_no_handshake",
                     "invalid_lease" => "broker_invalid_lease",
                     "invalid_exclusions" or "invalid_apps" => "broker_invalid_exclusions",
+                    "exclusions_rebuild" => "broker_exclusions_rebuild",
                     _ => "broker_failure",
                 };
                 logger.LogWarning("Local VPN operation failed with code {Code}", code);
@@ -157,16 +161,24 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
         warning = null;
         // Leave room for AWG encapsulation on links where large TLS records stall.
         var mtu = lease.Amnezia is null ? 1376 : 1280;
-        // Excluded programs leave through the physical adapter, which the kill-switch would block.
-        var config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: mtu, exclusions: exclusions);
+        // Excluded sites and programs leave through the physical adapter, which the kill-switch would block:
+        // with split tunnelling AllowedIPs never holds 0.0.0.0/0 or ::/0, so the service keeps it off.
+        var split = exclusions.Count > 0 || apps.Count > 0;
+        var config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: mtu, exclusions: exclusions, split: split);
         await RemoveTunnelAsync(ct);
         expiresAt = lease.LeaseExpiresAt;
+        splitLease = split ? lease : null;
+        tunnelAllowedIps = WireContract.AllowedIps(lease, exclusions: exclusions, split: split);
+        tunnelExclusions = exclusions.Select(prefix => $"{prefix.Network}/{prefix.Length}").ToHashSet();
         // Kill-switch: with a host route to the server outside the tunnel, the tunnel can take 0.0.0.0/0 and
         // the AmneziaWG service blocks everything that does not go through it. Without the pinned route the
         // encrypted packets would loop back into the tunnel, so fall back to routing around the server.
         // Split tunnelling needs traffic outside the tunnel, so it runs without the kill-switch.
-        if (lease.Amnezia is not null && exclusions.Count == 0 && apps.Count == 0 && await PinServerRouteAsync(lease, ct))
+        if (lease.Amnezia is not null && !split && await PinServerRouteAsync(lease, ct))
+        {
             config = WireContract.Config(lease, key, useLiteralSslipAddress: true, mtu: mtu, excludeServer: false);
+            tunnelAllowedIps = WireContract.AllowedIps(lease, excludeServer: false);
+        }
         if (lease.Amnezia is not null)
         {
             if (!HasAmneziaRuntime) throw new IOException("amneziawg_runtime_missing");
@@ -324,6 +336,8 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
             amneziaInstalled = false;
         }
         await UnpinServerRouteAsync(ct);
+        await RemoveExclusionRoutesAsync(ct);
+        splitLease = null;
         splitApps.Stop();
         // A protected configuration can survive a crash before the service starts.
         if (wasInstalled || File.Exists(ConfigPath))
@@ -383,6 +397,63 @@ internal sealed class BrokerService(ILogger<BrokerService> logger) : BackgroundS
     }
 
     private string? pinnedServer;
+    private ClientLease? splitLease;
+    private string tunnelAllowedIps = "";
+    private HashSet<string> tunnelExclusions = [];
+    private readonly HashSet<string> routedExclusions = [];
+
+    /// <summary>
+    /// Sites in the split-tunnel list change addresses (CDNs, and the resolver inside the tunnel answers
+    /// for the node's country), so the app re-resolves them while connected and sends the full list here.
+    /// New IPv4 addresses get a host route outside the tunnel through the physical gateway, without
+    /// rebuilding the tunnel. When that cannot work (the tunnel runs with the kill-switch, or a tunnel route
+    /// is as specific), the app is told to rebuild the tunnel with the new list.
+    /// </summary>
+    private async Task ExtendExclusionsAsync(IReadOnlyList<(IPAddress Network, int Length)> exclusions, CancellationToken ct)
+    {
+        var added = exclusions.Where(prefix => prefix.Network.AddressFamily == AddressFamily.InterNetwork)
+            .Select(prefix => (prefix.Network, prefix.Length, Text: $"{prefix.Network}/{prefix.Length}"))
+            .Where(prefix => !tunnelExclusions.Contains(prefix.Text) && !routedExclusions.Contains(prefix.Text))
+            .ToList();
+        if (added.Count == 0) return;
+        if (splitLease is not { } lease || !amneziaInstalled ||
+            routedExclusions.Count + added.Count > SplitTunnel.MaxPrefixes ||
+            added.Any(prefix => !SplitTunnel.RoutableOutside(tunnelAllowedIps, prefix.Network, prefix.Length)) ||
+            WireContract.EndpointAddress(lease.Endpoint) is not { } server)
+            throw new IOException("exclusions_rebuild");
+        var list = string.Join(",", added.Select(prefix => $"'{prefix.Text}'"));
+        var script = $$"""
+            $ErrorActionPreference = 'Stop'
+            $route = Find-NetRoute -RemoteIPAddress '{{server}}' | Where-Object { $_.NextHop } | Select-Object -First 1
+            if (-not $route -or $route.InterfaceAlias -eq '{{WireContract.InterfaceName}}') { exit 3 }
+            foreach ($prefix in @({{list}})) {
+                Remove-NetRoute -DestinationPrefix $prefix -InterfaceIndex $route.InterfaceIndex -Confirm:$false -ErrorAction SilentlyContinue
+                New-NetRoute -DestinationPrefix $prefix -InterfaceIndex $route.InterfaceIndex -NextHop $route.NextHop -RouteMetric 1 -PolicyStore ActiveStore | Out-Null
+            }
+            """;
+        foreach (var prefix in added) routedExclusions.Add(prefix.Text);
+        try { await RunExecutableAsync(PowerShell, ["-NoProfile", "-NonInteractive", "-Command", script], ct, TimeSpan.FromSeconds(30)); }
+        catch (IOException)
+        {
+            logger.LogWarning("Could not route {Count} new split-tunnel addresses outside the tunnel", added.Count);
+            throw new IOException("exclusions_rebuild");
+        }
+        logger.LogInformation("Routed {Count} new split-tunnel addresses outside the tunnel", added.Count);
+    }
+
+    private async Task RemoveExclusionRoutesAsync(CancellationToken ct)
+    {
+        if (routedExclusions.Count == 0) return;
+        var list = string.Join(",", routedExclusions.Select(prefix => $"'{prefix}'"));
+        routedExclusions.Clear();
+        try
+        {
+            await RunExecutableAsync(PowerShell, ["-NoProfile", "-NonInteractive", "-Command",
+                $"foreach ($prefix in @({list})) {{ Remove-NetRoute -DestinationPrefix $prefix -Confirm:$false -ErrorAction SilentlyContinue }}"],
+                ct, TimeSpan.FromSeconds(30));
+        }
+        catch (IOException) { logger.LogWarning("Could not remove the split-tunnel routes"); }
+    }
 
     private static string PowerShell => Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
 

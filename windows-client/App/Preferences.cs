@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Diagnostics;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
@@ -87,11 +89,20 @@ internal sealed class NetworkWatch : IDisposable
                 .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up &&
                     adapter.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) &&
                     !IsVpnAdapter(adapter))
-                .Select(adapter => (adapter.Id, Gateways: string.Join(",", adapter.GetIPProperties().GatewayAddresses
-                    .Select(gateway => gateway.Address.ToString()).Order())))
+                // IPv4 only: the tunnel pins its server route to the IPv4 gateway and split tunnelling binds
+                // excluded programs to the adapter's IPv4 address. IPv6 gateways and temporary addresses come
+                // and go with router advertisements and must not tear a working tunnel down.
+                .Select(adapter => (adapter.Id, Properties: adapter.GetIPProperties()))
+                .Select(entry => (entry.Id,
+                    Gateways: string.Join(",", entry.Properties.GatewayAddresses.Select(gateway => gateway.Address)
+                        .Where(address => address.AddressFamily == AddressFamily.InterNetwork && !address.Equals(IPAddress.Any))
+                        .Select(address => address.ToString()).Order()),
+                    Addresses: string.Join(",", entry.Properties.UnicastAddresses.Select(unicast => unicast.Address)
+                        .Where(address => address.AddressFamily == AddressFamily.InterNetwork)
+                        .Select(address => address.ToString()).Order())))
                 .Where(entry => entry.Gateways.Length > 0)
                 .OrderBy(entry => entry.Id)
-                .Select(entry => entry.Id + "=" + entry.Gateways));
+                .Select(entry => entry.Id + "=" + entry.Gateways + "@" + entry.Addresses));
         }
         catch (NetworkInformationException) { return ""; }
     }

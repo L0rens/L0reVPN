@@ -130,10 +130,9 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
         if (state.login == null) screen = "home"
         else while (true) {
             delay(30_000)
-            controller.refresh()
+            controller.refreshQuietly()
         }
     }
-    UpdatePrompt()
     BackHandler(enabled = screen in listOf("author", "split", "report")) { screen = "settings" }
     if (legal != null) AlertDialog(
         onDismissRequest = { legal = null },
@@ -141,7 +140,7 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
         text = { Text(when (legal) {
             "Условия использования" -> "Используйте VPN только с разрешённым аккаунтом. Соблюдайте законы, применимые в вашей стране и стране узла. Спам и вмешательство в чужие системы запрещены. За условиями обслуживания обращайтесь к администратору."
             "Конфиденциальность" -> "Сервис хранит данные аккаунта, устройства и события подключения для работы VPN. Содержимое трафика не сохраняется. Приватный ключ устройства защищён Android Keystore."
-            else -> "L0reVPN ${BuildConfig.VERSION_NAME}. Протокол WireGuard. За помощью обращайтесь к администратору сервиса."
+            else -> "L0reVPN ${BuildConfig.VERSION_NAME}. За помощью обращайтесь к администратору сервиса."
         }) },
         confirmButton = { TextButton(onClick = { legal = null }) { Text("Закрыть") } },
     )
@@ -385,64 +384,11 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
                     }
                     if (node.id == state.selected) Icon(Icons.Default.CheckCircle, "Выбран", tint = MaterialTheme.colorScheme.primary)
                     else if (node.status != "online") Text("Недоступен", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else if (node.full) Text("Заполнен", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
     }
-}
-
-/** Checks for a new APK at start and every 6 hours; downloading and installing need one tap each. */
-@Composable
-private fun UpdatePrompt() {
-    val context = LocalContext.current
-    val updater = remember { AppUpdater(context.applicationContext) }
-    val scope = rememberCoroutineScope()
-    var release by remember { mutableStateOf<AppRelease?>(null) }
-    var postponed by rememberSaveable { mutableStateOf<String?>(null) }
-    var status by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (!updater.enabled) return@LaunchedEffect
-        while (true) {
-            runCatching { updater.check() }.onSuccess { if (it != null) release = it }
-            delay(6 * 60 * 60 * 1000L)
-        }
-    }
-    val pending = release ?: return
-    if (pending.version == postponed) return
-    AlertDialog(
-        onDismissRequest = { if (!busy) postponed = pending.version },
-        title = { Text("Обновление L0reVPN") },
-        text = { Text(status ?: "Доступна версия ${pending.version}. Скачать и установить?") },
-        confirmButton = {
-            TextButton(enabled = !busy, onClick = {
-                if (!updater.canInstall()) {
-                    status = "Разреши L0reVPN устанавливать приложения, вернись и нажми «Обновить» ещё раз."
-                    context.startActivity(updater.allowInstallsIntent())
-                    return@TextButton
-                }
-                busy = true
-                status = "Скачиваю обновление…"
-                scope.launch {
-                    try {
-                        val apk = updater.download(pending) { percent -> status = "Загружено $percent %" }
-                        status = null
-                        postponed = pending.version
-                        context.startActivity(updater.installIntent(apk))
-                    } catch (failure: UpdateRejected) {
-                        status = "Проверка подлинности не пройдена. Установка отменена."
-                    } catch (failure: java.io.IOException) {
-                        status = "Не удалось скачать обновление. Проверь интернет и повтори."
-                    } finally {
-                        busy = false
-                    }
-                }
-            }) { Text("Обновить") }
-        },
-        dismissButton = {
-            TextButton(enabled = !busy, onClick = { postponed = pending.version }) { Text("Позже") }
-        },
-    )
 }
 
 @Composable

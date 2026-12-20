@@ -34,6 +34,7 @@ HELP = """Управление L0reVPN
 /servers — состояние VPN-узлов
 /checkserver название или IP — проверить VPN-узел сейчас
 /delserver название или IP — запросить удаление узла из каталога
+/limit название или IP число — не больше стольких людей на узле одновременно (/limit … off — снять)
 /whoami — показать свой Telegram ID
 
 Отчёты о проблемах из приложений приходят сюда автоматически."""
@@ -49,7 +50,7 @@ ACTIONS = {
     "/unblock": ("unblock", "Блокировка снята"),
     "/disconnect": ("disconnect", "VPN-сессии завершены"),
 }
-SERVER_COMMANDS = {"/servers", "/checkserver", "/delserver", "/confirmdelete"}
+SERVER_COMMANDS = {"/servers", "/checkserver", "/delserver", "/confirmdelete", "/limit"}
 SERVER_STATUSES = {
     "online": "в сети",
     "offline": "недоступен",
@@ -298,6 +299,8 @@ class BotCommands:
             return self.servers()
         if command in ("/checkserver", "/delserver"):
             return self.server_command(command, " ".join(args), user_id)
+        if command == "/limit":
+            return self.set_limit(args)
         if command == "/confirmdelete":
             return self.confirm_delete(args, user_id)
         if command == "/create" and len(args) == 1:
@@ -360,9 +363,38 @@ class BotCommands:
         status = SERVER_STATUSES.get(server["status"], server["status"])
         protocol = "AmneziaWG" if server.get("protocol") == "amneziawg" else "WireGuard"
         traffic = server.get("vpn_traffic_bps")
-        return f"{server['name'][:100]} · {protocol} · {status}" + (
+        users = server.get("active_users")
+        limit = server.get("max_users")
+        people = ""
+        if users is not None or limit is not None:
+            people = f" · людей {users if users is not None else '—'}" + (f"/{limit}" if limit is not None else "")
+        return f"{server['name'][:100]} · {protocol} · {status}{people}" + (
             f" · VPN {traffic / 1_000_000:.2f} Мбит/с" if traffic is not None else ""
         )
+
+    def set_limit(self, args):
+        usage = ("Укажи узел и число людей. Например:\n/limit LoreVPN-HK 20 — не больше 20 одновременно\n"
+                 "/limit LoreVPN-HK off — снять ограничение")
+        if len(args) < 2:
+            return usage
+        raw = args[-1].casefold()
+        if raw in ("off", "0", "нет", "-"):
+            limit = None
+        elif raw.isdigit() and 1 <= int(raw) <= 10000:
+            limit = int(raw)
+        else:
+            return usage
+        matches = self.admin.find_servers(" ".join(args[:-1]))
+        if not matches:
+            return "VPN-узел не найден. Посмотри список через /servers."
+        if len(matches) > 1:
+            choices = "\n".join(f"{row['name']} · {row['hostname']} · {row['id']}" for row in matches[:8])
+            return f"Найдено несколько узлов. Повтори команду с ID нужного узла.\n{choices}"
+        server = self.admin.call("POST", f"/servers/{matches[0]['id']}/limit", data={"max_users": limit})
+        if limit is None:
+            return f"Ограничение снято: {server['name']}.\n" + self.server_status(server)
+        return (f"{server['name']}: не больше {limit} человек одновременно. Уже подключённые остаются, "
+                f"новых сверх лимита приложение попросит выбрать другой узел.\n" + self.server_status(server))
 
     def server_command(self, command, identifier, user_id):
         if command == "/delserver":

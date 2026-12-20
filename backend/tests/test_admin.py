@@ -80,3 +80,15 @@ class Administration(unittest.TestCase):
         finally:
             self.call("DELETE", path, status=204)
         self.call("GET", path, status=404)
+
+    def test_server_user_limit(self):
+        server = self.call("GET", "/admin/servers")[0]
+        try:
+            limited = self.call("POST", f"/admin/servers/{server['id']}/limit", {"max_users": 5})
+            self.assertEqual(limited["max_users"], 5)
+            self.assertIsInstance(limited["active_users"], int)
+            self.call("POST", f"/admin/servers/{server['id']}/limit", {"max_users": 0}, status=422)
+            self.call("POST", f"/admin/servers/{server['id']}/limit", {"max_users": 10001}, status=422)
+            self.assertIsNone(self.call("POST", f"/admin/servers/{server['id']}/limit", {"max_users": None})["max_users"])
+        finally:
+            self.call("POST", f"/admin/servers/{server['id']}/limit", {})

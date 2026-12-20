@@ -93,7 +93,10 @@ public static class SplitTunnel
     /// AllowedIPs covering everything except the given prefixes (and the server, when known),
     /// as the smallest list of prefixes.
     /// </summary>
-    public static string AllowedIps(IPAddress? server, IEnumerable<(IPAddress Network, int Length)> excluded)
+    /// <param name="split">Traffic must be able to leave outside the tunnel (excluded sites or programs).
+    /// The AmneziaWG/WireGuard service turns on its kill-switch firewall, which blocks everything outside
+    /// the tunnel, as soon as AllowedIPs holds 0.0.0.0/0 or ::/0, so a whole family is split in two halves.</param>
+    public static string AllowedIps(IPAddress? server, IEnumerable<(IPAddress Network, int Length)> excluded, bool split = false)
     {
         var v4 = new List<(UInt128, int)>();
         var v6 = new List<(UInt128, int)>();
@@ -101,14 +104,41 @@ public static class SplitTunnel
         foreach (var (network, length) in excluded)
             (network.AddressFamily == AddressFamily.InterNetwork ? v4 : v6).Add((Bits(network), length));
         var output = new List<string>();
-        Cover(0, 0, 32, v4, output);
-        Cover(0, 0, 128, v6, output);
+        Cover(0, 0, 32, v4, output, split);
+        Cover(0, 0, 128, v6, output, split);
         return string.Join(", ", output);
     }
 
-    private static void Cover(UInt128 network, int length, int width, List<(UInt128 Net, int Len)> excluded, List<string> output)
+    /// <summary>
+    /// Whether a route outside the tunnel for this prefix would actually win: no piece of the tunnel's
+    /// AllowedIPs inside it is as long or longer (an equally long tunnel route would win on its metric).
+    /// </summary>
+    public static bool RoutableOutside(string allowedIps, IPAddress network, int length)
     {
-        var overlaps = false;
+        var width = network.AddressFamily == AddressFamily.InterNetwork ? 32 : 128;
+        var bits = Mask(Bits(network), length, width);
+        foreach (var piece in allowedIps.Split(", ", StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!TryAnyPrefix(piece, out var net, out var len)) continue;
+            if (net.AddressFamily != network.AddressFamily || len < length) continue;
+            if (Mask(Bits(net), length, width) == bits) return false;
+        }
+        return true;
+    }
+
+    private static bool TryAnyPrefix(string value, out IPAddress network, out int length)
+    {
+        network = IPAddress.None;
+        length = 0;
+        var slash = value.IndexOf('/');
+        return slash > 0 && IPAddress.TryParse(value[..slash], out network!) &&
+               int.TryParse(value[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out length);
+    }
+
+    private static void Cover(UInt128 network, int length, int width, List<(UInt128 Net, int Len)> excluded, List<string> output,
+        bool split)
+    {
+        var overlaps = length == 0 && split;
         foreach (var (net, len) in excluded)
         {
             var common = Math.Min(length, len);
@@ -121,8 +151,8 @@ public static class SplitTunnel
             output.Add(Format(network, length, width));
             return;
         }
-        Cover(network, length + 1, width, excluded, output);
-        Cover(network | (UInt128.One << (width - length - 1)), length + 1, width, excluded, output);
+        Cover(network, length + 1, width, excluded, output, split);
+        Cover(network | (UInt128.One << (width - length - 1)), length + 1, width, excluded, output, split);
     }
 
     private static UInt128 Mask(UInt128 value, int length, int width) =>

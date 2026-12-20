@@ -14,7 +14,6 @@ from .db import connect
 from .legal import router as legal_router
 from .maintenance import maintain
 from .reports import router as reports_router
-from .updates import enabled as mirror_enabled, mirror_updates, router as updates_router
 from .vpn import router as vpn_router
 
 @asynccontextmanager
@@ -22,8 +21,6 @@ async def lifespan(_app):
     tasks = []
     if os.getenv("VPN_MAINTENANCE") == "1":
         tasks.append(asyncio.create_task(maintain()))
-        if mirror_enabled():
-            tasks.append(asyncio.create_task(mirror_updates()))
     try:
         yield
     finally:
@@ -45,7 +42,6 @@ app.include_router(vpn_router)
 app.include_router(admin_router)
 app.include_router(legal_router)
 app.include_router(reports_router)
-app.include_router(updates_router)
 
 
 @app.exception_handler(RequestValidationError)

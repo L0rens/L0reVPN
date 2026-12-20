@@ -24,19 +24,9 @@ dotnet publish Service/LoreVpn.Service.csproj -c Release -r win-x64 --self-conta
 bash awg/build-runtime.sh publish/service/awg-runtime
 ```
 
-Для обновления из клиента укажите следующую версию в `App/LoreVpn.App.csproj`
-и соберите установщик из `setup/main.go` с архивом `payload.zip` рядом с
-исходником. В корне архива должны лежать `install.ps1`, `uninstall.ps1`,
-а также каталоги `publish/app` и `publish/service`. На сайте скачивания положите его части и
-`manifest.json` в `setup`. Подпишите манифест для клиента ключом P-256,
-который соответствует публичному ключу в `App/WindowsUpdater.cs`.
-
-```bash
-python3 sign-update.py 1.1.1 /secure/windows-update-key.pem /path/to/dist/setup
-```
-
-Публикуйте `windows-update.json` вместе с частями установщика. Приватный
-ключ храните отдельно от исходников и сайта.
+Установщик собирается из `setup/main.go` с архивом `payload.zip` рядом с исходником. В корне архива
+должны лежать `install.ps1`, `uninstall.ps1`, а также каталоги `publish/app` и `publish/service`
+(см. `.github/workflows/windows-installer.yml`). Новая версия ставится запуском установщика поверх старой.
 
 При желании добавьте к первой команде publish
 `-p:VpnApiUrl=https://<имя-api>/api`. При сборке без параметра адрес

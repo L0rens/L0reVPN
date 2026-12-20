@@ -107,21 +107,11 @@ docker compose --env-file .env.production -f docker-compose.production.yml exec 
   sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > lorevpn.dump
 ```
 
-## Зеркало обновлений
+## Лимит людей на узле
 
-GitHub заблокирован в России, поэтому API-сервер сам копирует последние релизы
-(Windows, Linux, Android) с GitHub каждые 10 минут и раздаёт их по адресу
-`https://<VPN_API_HOST>/api/updates/<windows|linux|android>/<файл>`. Клиенты
-сначала берут обновления оттуда (напрямую или через relay), GitHub — запасной
-источник. Сервер не обязан быть доверенным: клиент проверяет ECDSA-подпись
-манифеста и SHA-256 частей. Файлы лежат в томе `updates`. Переменные
-(необязательные): `UPDATE_MIRROR=0` — выключить, `UPDATE_MIRROR_INTERVAL` —
-период в секундах, `UPDATE_SOURCE` — адрес релизов. Проверка:
-
-```sh
-curl -fsS https://<VPN_API_HOST>/api/updates/windows/windows-update.json | head -c 200
-docker compose --env-file .env.production -f docker-compose.production.yml logs backend | grep -i mirror
-```
+`/limit LoreVPN-HK 20` в боте — не больше 20 человек одновременно на узле, `/limit LoreVPN-HK off`
+снимает лимит. Уже подключённые остаются; новым сверх лимита приложение пишет «Узел заполнен» и
+показывает узел как заполненный. В `/servers` видно «людей X/N».
 
 ## Адрес API-сервера и смена его IP
 
@@ -131,19 +121,14 @@ docker compose --env-file .env.production -f docker-compose.production.yml logs 
 поэтому адрес решает только, куда идёт соединение. Устаревшая или ошибочная
 A/AAAA-запись больше не отключает всех пользователей.
 
-Известные адреса берутся из двух мест:
-
-- `deploy/api-endpoints.txt` в репозитории: CI вшивает их в сборки;
-- подписанный список `api-endpoints.json` (релиз `api-endpoints`, тот же ключ
-  `UPDATE_SIGNING_KEY`, что у обновлений). Приложения забирают его при запуске и
-  раз в 6 часов с зеркала `/api/updates/endpoints/` и с GitHub, так что новый IP
-  доходит до уже установленных клиентов без новой версии.
+Известные адреса берутся из `deploy/api-endpoints.txt` в репозитории: CI вшивает их в сборки.
+Новый адрес доходит до клиентов с новой версией приложения; до тех пор их выручают DNS и VPN-узлы
+(см. ниже «Обход блокировки IP сервера через VPN-узлы»).
 
 Если у сервера сменился IP:
 
 1. Добавь новый адрес в `deploy/api-endpoints.txt` (старый оставь, пока DNS не
-   исправлен) и запушь в `main`. CI опубликует подписанный список и пересоберёт
-   приложения.
+   исправлен) и запушь в `main`. CI пересоберёт приложения; разошли новые версии.
 2. Исправь A/AAAA-запись `VPN_API_HOST` у хостера на новый IP.
 3. Проверь с любого компьютера:
    `curl -sS -o /dev/null -w '%{http_code}\n' https://<VPN_API_HOST>/healthz` → `200`.

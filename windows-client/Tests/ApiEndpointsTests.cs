@@ -1,7 +1,4 @@
 using System.Net;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using LoreVpn.App;
 using Xunit;
 
@@ -18,26 +15,6 @@ public sealed class ApiEndpointsTests
         Assert.Equal(new[] { IPAddress.Parse("104.143.207.93"), IPAddress.Parse("2605:e440:17::20") }, addresses);
         Assert.Empty(ApiEndpoints.Parse(null));
         Assert.Empty(ApiEndpoints.Parse("127.0.0.1, 100.64.0.1, fd00::1"));
-    }
-
-    [Fact]
-    public void AcceptsOnlySignedListsForTheSameHost()
-    {
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var publicKey = key.ExportSubjectPublicKeyInfo();
-        var list = Sign(key, "vpn.test", 7, ["104.143.207.93", "2605:e440:17::20"]);
-        var verified = ApiEndpoints.Verify(list, "VPN.test", publicKey);
-        Assert.Equal(7, verified?.Serial);
-        Assert.Equal(2, verified?.Addresses.Length);
-
-        Assert.Null(ApiEndpoints.Verify(list, "other.test", publicKey));
-        using var forged = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        Assert.Throws<InvalidDataException>(() =>
-            ApiEndpoints.Verify(Sign(forged, "vpn.test", 8, ["1.2.3.4"]), "vpn.test", publicKey));
-        Assert.Throws<InvalidDataException>(() =>
-            ApiEndpoints.Verify(Sign(key, "vpn.test", 9, ["10.0.0.1"]), "vpn.test", publicKey));
-        Assert.Throws<InvalidDataException>(() =>
-            ApiEndpoints.Verify(Sign(key, "vpn.test", 0, ["1.2.3.4"]), "vpn.test", publicKey));
     }
 
     [Fact]
@@ -64,16 +41,6 @@ public sealed class ApiEndpointsTests
         using var validate = await client.PostAsync(new Uri(Api, "connections/validate"), new StringContent("test"));
         Assert.Equal(HttpStatusCode.OK, validate.StatusCode);
         Assert.Equal(1, pinned[known[0]].PostCount);
-    }
-
-    private static byte[] Sign(ECDsa key, string host, long serial, string[] addresses)
-    {
-        var payload = JsonSerializer.SerializeToUtf8Bytes(new { host, serial, addresses });
-        var signature = key.SignData(payload, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
-        return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
-        {
-            payload = Convert.ToBase64String(payload), signature = Convert.ToBase64String(signature),
-        }));
     }
 
     private sealed class Route(bool fail) : HttpMessageHandler

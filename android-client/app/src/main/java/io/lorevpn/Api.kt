@@ -121,7 +121,10 @@ internal class Api(
 internal fun apiClient(origin: HttpUrl): OkHttpClient {
     val builder = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
-        .callTimeout(14, TimeUnit.SECONDS)
+        // Some providers accept the TCP connection to a blocked address and then drop the TLS handshake:
+        // a short read timeout fails that address so OkHttp moves on to the next known one.
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         // Do not keep idle connections: ones opened before the VPN starts are bound to the
@@ -135,7 +138,9 @@ internal fun apiClient(origin: HttpUrl): OkHttpClient {
             override fun lookup(hostname: String): List<InetAddress> {
                 if (hostname != origin.host) return Dns.SYSTEM.lookup(hostname)
                 val resolved = try { Dns.SYSTEM.lookup(hostname) } catch (_: UnknownHostException) { emptyList() }
-                val addresses = (resolved.take(1) + ApiEndpoints.all() + relay + resolved.drop(1)).distinct()
+                // Known addresses first: DNS can be stale (that happened), and OkHttp tries the list in order,
+                // remembering which addresses failed for the next requests.
+                val addresses = (ApiEndpoints.all() + relay + resolved).distinct()
                 if (addresses.isEmpty()) throw UnknownHostException(hostname)
                 return addresses
             }

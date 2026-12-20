@@ -68,6 +68,7 @@ internal sealed class MainWindow : Window
         controller.AutoReconnect = AutoReconnectSetting.Enabled;
         controller.Exclusions = SplitTunnelList.ResolveAsync;
         controller.ExcludedApps = SplitAppsList.Paths;
+        controller.LiveExclusions = OperatingSystem.IsWindows();
         address = Settings.Origin;
         Title = "L0reVPN";
         Width = MinWidth = MaxWidth = 700;
@@ -175,100 +176,6 @@ internal sealed class MainWindow : Window
     {
         if (OperatingSystem.IsWindows() || await LinuxTray.IsAvailableAsync()) Hide();
         else WindowState = WindowState.Minimized;
-    }
-
-    private bool updateCheckRunning;
-    private string? postponedUpdate;
-
-    public async Task CheckWindowsUpdateAsync()
-    {
-        if (updateCheckRunning) return;
-        updateCheckRunning = true;
-        try { await CheckWindowsUpdateOnceAsync(); }
-        finally { updateCheckRunning = false; }
-    }
-
-    private async Task CheckWindowsUpdateOnceAsync()
-    {
-        var linux = OperatingSystem.IsLinux();
-        var updater = new WindowsUpdater();
-        var linuxUpdater = new LinuxUpdater();
-        WindowsUpdater.Release? release;
-        try { release = linux ? await linuxUpdater.CheckAsync(lifetime.Token) : await updater.CheckAsync(lifetime.Token); }
-        catch (Exception problem) when (problem is HttpRequestException or IOException or
-            OperationCanceledException or InvalidDataException or FormatException or System.Text.Json.JsonException or
-            System.Security.Cryptography.CryptographicException)
-        {
-            if (!lifetime.IsCancellationRequested) FailureLog.Write(FailureStage.UpdateCheck, problem);
-            return;
-        }
-        if (release is null || lifetime.IsCancellationRequested || release.Version == postponedUpdate) return;
-
-        RestoreFromTray();
-        var dialog = Dialog("Обновление L0reVPN");
-        dialog.Height = 300;
-        var body = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
-        var status = Label(linux
-            ? $"Доступна версия {release.Version}. Для установки система спросит пароль администратора, VPN переподключится."
-            : $"Доступна версия {release.Version}. Для установки Windows запросит права администратора.", 14.5, B(P.Text));
-        using var download = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        dialog.Closed += (_, _) => download.Cancel();
-        var install = Button("Скачать обновление", () => Task.CompletedTask, true);
-        install.IsEnabled = true;
-        install.Click += async (_, _) =>
-        {
-            install.IsEnabled = false;
-            status.Text = "Скачиваю обновление…";
-            try
-            {
-                var progress = new Progress<int>(percent => status.Text = $"Загружено {percent} %");
-                if (linux)
-                {
-                    var script = await linuxUpdater.DownloadAsync(release, progress, download.Token);
-                    status.Text = "Устанавливаю… Введи пароль администратора в системном окне.";
-                    await linuxUpdater.InstallAsync(script, download.Token);
-                    dialog.Close();
-                    LinuxUpdater.RelaunchAfterExit();
-                    await ShutdownAsync();
-                    (Application.Current?.ApplicationLifetime as
-                        Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.Shutdown();
-                    return;
-                }
-                await updater.DownloadAndLaunchAsync(release, progress, download.Token);
-                dialog.Close();
-            }
-            catch (Exception problem) when (problem is HttpRequestException or IOException or OperationCanceledException or
-                UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidDataException)
-            {
-                if (download.IsCancellationRequested) return;
-                FailureLog.Write(FailureStage.UpdateInstall, problem);
-                status.Text = problem switch
-                {
-                    InvalidDataException => "Проверка целостности не пройдена. Установка отменена.",
-                    OperationCanceledException when linux => "Установка отменена: пароль администратора не введён.",
-                    OperationCanceledException => "Сервер обновлений не ответил вовремя. Повтори загрузку.",
-                    FileNotFoundException => "Не найден pkexec. Обнови вручную: скачай L0reVPN-Linux-x64.tar.gz и запусти sudo ./install.sh $USER.",
-                    HttpRequestException e when e.StatusCode != null => $"Сервер обновлений вернул HTTP {(int)e.StatusCode}.",
-                    HttpRequestException => "Не удалось подключиться к серверу обновлений.",
-                    IOException when linux => $"Установка не удалась: {problem.Message}",
-                    UnauthorizedAccessException => "Система запретила запись в папку обновлений.",
-                    System.ComponentModel.Win32Exception e => $"Windows не запустила установщик. Код {e.NativeErrorCode}.",
-                    _ => $"Не удалось получить или сохранить обновление. Код 0x{problem.HResult:X8}."
-                };
-                install.IsEnabled = true;
-            }
-        };
-        var later = Button("Позже", () => Task.CompletedTask);
-        later.IsEnabled = true;
-        later.Click += (_, _) =>
-        {
-            postponedUpdate = release.Version;
-            dialog.Close();
-        };
-        body.Children.Add(status);
-        body.Children.Add(install);
-        body.Children.Add(later);
-        await dialog.ShowDialog(this);
     }
 
     public void RestoreFromTray()
@@ -797,8 +704,8 @@ internal sealed class MainWindow : Window
                 Children = { SignalBars(quality, tone), Tech(ms is { } value ? $"{value} мс" : "— мс", 10.5, B(tone), true) },
             };
             stats.Children.Add(latency);
-            var users = Tech(live ? "вы здесь" : node.ConnectedUsers is { } count ? $"{count} онлайн" : "— онлайн",
-                9.5, B(live ? P.Good : P.Muted));
+            var users = Tech(live ? "вы здесь" : node.IsFull ? "заполнен" : node.ConnectedUsers is { } count ? $"{count} онлайн" : "— онлайн",
+                9.5, B(live ? P.Good : node.IsFull ? P.Warn : P.Muted));
             users.HorizontalAlignment = HorizontalAlignment.Right;
             stats.Children.Add(users);
         }

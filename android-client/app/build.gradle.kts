@@ -61,18 +61,14 @@ android {
         applicationId = "io.lorevpn"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.1.12"
+        versionCode = 14
+        versionName = "0.1.13"
         buildConfigField("String", "API_URL", quoted(providers.gradleProperty("vpnApiUrl").orElse("").get()))
         buildConfigField("String", "API_RELAY_IP", quoted(providers.gradleProperty("vpnApiRelayIp").orElse("").get()))
         // Known addresses of the API server (deploy/api-endpoints.txt, set by CI), tried next to DNS.
         buildConfigField("String", "API_ADDRESSES", quoted(providers.gradleProperty("vpnApiAddresses").orElse("").get()))
-        // Self-update: base64 SubjectPublicKeyInfo of the manifest signing key (set by CI) and the release URL.
-        buildConfigField("String", "UPDATE_PUBLIC_KEY", quoted(providers.gradleProperty("updatePublicKey").orElse("").get()))
-        buildConfigField("String", "UPDATE_URL", quoted(providers.gradleProperty("updateUrl")
-            .orElse("https://github.com/L0rens/L0reVPN/releases/download/android-latest/").get()))
     }
-    // Release builds are signed with the PKCS#12 keystore from CI. Every update must use the same key,
+    // Release builds are signed with the PKCS#12 keystore from CI. Every new APK must use the same key,
     // otherwise Android refuses to install it over the existing app.
     val releaseKeystore = providers.environmentVariable("ANDROID_KEYSTORE_FILE")
     signingConfigs {

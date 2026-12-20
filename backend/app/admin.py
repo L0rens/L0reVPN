@@ -380,6 +380,20 @@ def enable_server(server_id: UUID, admin: AdminUser):
     change_server_state(server_id, admin, "server.enable", "offline", True)
 
 
+class ServerLimit(Input):
+    max_users: Annotated[int | None, Field(ge=1, le=10000)] = None
+
+
+@router.post("/servers/{server_id}/limit")
+def set_server_limit(server_id: UUID, data: ServerLimit, admin: AdminUser):
+    """Limit of simultaneous users on a server; null removes it. People already connected stay."""
+    with connect() as db:
+        server_row(db, server_id, lock=True)
+        db.execute("UPDATE vpn_servers SET max_users = %s WHERE id = %s", (data.max_users, server_id))
+        audit(db, admin, "server.limit", "server", server_id, {"max_users": data.max_users})
+        return server_row(db, server_id)
+
+
 @router.post("/servers/{server_id}/health-check")
 def health_check(server_id: UUID, admin: AdminUser):
     with connect() as db:

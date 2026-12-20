@@ -198,6 +198,17 @@ public sealed class ClientTests
         Assert.Equal(new[] { "10.0.0.0/8" }, tunnel.Requests.Last(r => r.Action == "up").Exclusions);
         Assert.Equal(new[] { "/opt/game/game" }, tunnel.Requests.Last(r => r.Action == "up").Apps);
 
+        // Lost heartbeats with time left on the lease keep the tunnel.
+        server.FailHeartbeatOnce = true;
+        server.FailHeartbeatTwice = true;
+        var downs = tunnel.Requests.Count(r => r.Action == "down");
+        await client.TickAsync(default);
+        Assert.Equal(VpnStage.Connected, client.Current.Stage);
+        Assert.Equal(downs, tunnel.Requests.Count(r => r.Action == "down"));
+        Assert.Null(client.Current.Message);
+
+        // When the lease is about to run out the tunnel is rebuilt.
+        client.HeartbeatGrace = TimeSpan.FromMinutes(10);
         tunnel.FailUps = 5;
         server.FailHeartbeatOnce = true;
         server.FailHeartbeatTwice = true;
@@ -234,13 +245,88 @@ public sealed class ClientTests
         Assert.Equal(ups, tunnel.Requests.Count(r => r.Action == "up"));
     }
 
+    [Fact]
+    public async Task BackgroundPollDoesNotShowNetworkHiccups()
+    {
+        var server = new MockApi();
+        var client = new VpnController(new TestSecrets(), new MockBroker(), new HttpClient(server));
+        await client.LoginAsync("https://api.vpn.test", "member", "test", default);
+        Assert.Equal(VpnStage.Disconnected, client.Current.Stage);
+        server.ApiDown = true;
+        await client.TickAsync(default);
+        Assert.Equal(VpnStage.Disconnected, client.Current.Stage);
+        Assert.Null(client.Current.Message);
+        // An action the user started still explains what went wrong.
+        await client.RefreshAsync(default);
+        Assert.Equal(VpnController.ApiUnreachable, client.Current.Message);
+        Assert.DoesNotContain("администратор", client.Current.Message);
+    }
+
+    [Fact]
+    public async Task SplitTunnelSitesAreResolvedAgainWhileConnected()
+    {
+        var tunnel = new MockBroker();
+        var client = new VpnController(new TestSecrets(), tunnel, new HttpClient(new MockApi()))
+        {
+            LiveExclusions = true, FirstExclusionCheck = TimeSpan.Zero, ExclusionRefresh = TimeSpan.Zero,
+        };
+        string[] resolved = ["10.0.0.0/8", "93.184.216.34/32"];
+        client.Exclusions = _ => Task.FromResult(resolved);
+        await client.LoginAsync("https://api.vpn.test", "member", "test", default);
+        await client.ConnectAsync(ServerId, default);
+        Assert.Equal(VpnStage.Connected, client.Current.Stage);
+
+        // Same addresses: nothing is sent.
+        await client.TickAsync(default);
+        Assert.DoesNotContain(tunnel.Requests, r => r.Action == "exclude");
+
+        // The site moved: the running tunnel gets the new address, old ones stay.
+        resolved = ["10.0.0.0/8", "93.184.216.41/32"];
+        var ups = tunnel.Requests.Count(r => r.Action == "up");
+        await client.TickAsync(default);
+        Assert.Equal(new[] { "10.0.0.0/8", "93.184.216.34/32", "93.184.216.41/32" },
+            tunnel.Requests.Last(r => r.Action == "exclude").Exclusions);
+        Assert.Equal(ups, tunnel.Requests.Count(r => r.Action == "up"));
+
+        // The broker cannot route it outside the tunnel: the tunnel is rebuilt with the new list.
+        tunnel.RebuildOnExclude = true;
+        resolved = ["10.0.0.0/8", "93.184.216.42/32"];
+        await client.TickAsync(default);
+        Assert.Equal(ups + 1, tunnel.Requests.Count(r => r.Action == "up"));
+        Assert.Equal(new[] { "10.0.0.0/8", "93.184.216.42/32" }, tunnel.Requests.Last(r => r.Action == "up").Exclusions);
+        Assert.Equal(VpnStage.Connected, client.Current.Stage);
+    }
+
+    [Fact]
+    public async Task FullServerIsExplainedAndNotRetried()
+    {
+        var tunnel = new MockBroker();
+        var client = new VpnController(new TestSecrets(), tunnel, new HttpClient(new FullServer()));
+        await client.LoginAsync("https://api.vpn.test", "member", "test", default);
+        await client.ConnectAsync(ServerId, default);
+        Assert.Contains("заполнен", client.Current.Message);
+        Assert.Null(client.Current.RetryAt);
+        Assert.DoesNotContain(tunnel.Requests, request => request.Action == "up");
+    }
+
+    private sealed class FullServer : HttpMessageHandler
+    {
+        private readonly MockApi api = new();
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            request.RequestUri!.AbsolutePath.EndsWith("/provision")
+                ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict) { Content = JsonContent.Create(new { detail = "server_full" }) })
+                : new HttpMessageInvoker(api).SendAsync(request, ct);
+    }
+
     private sealed class MockBroker : ILocalBroker
     {
         public List<BrokerRequest> Requests { get; } = [];
         public int FailUps;
+        public bool RebuildOnExclude;
         public Task SendAsync(BrokerRequest request, CancellationToken ct)
         {
             Requests.Add(request);
+            if (request.Action == "exclude" && RebuildOnExclude) throw new IOException("broker_exclusions_rebuild");
             if (request.Action == "up" && FailUps > 0)
             {
                 FailUps--;
@@ -262,7 +348,7 @@ public sealed class ClientTests
     {
         public string wireKey = Lease().ServerPublicKey;
         public string Endpoint = "lt.vpn.test:51820";
-        public bool FailHeartbeatOnce, FailHeartbeatTwice, DenyValidation, AlternativeListed, NoServers;
+        public bool FailHeartbeatOnce, FailHeartbeatTwice, DenyValidation, AlternativeListed, NoServers, ApiDown;
         private int sessions;
         public string Status = "active";
         public List<(string Path, bool Authorized)> Requests { get; } = [];
@@ -270,6 +356,7 @@ public sealed class ClientTests
         {
             var path = request.RequestUri!.AbsolutePath;
             Requests.Add((path, request.Headers.Authorization?.Parameter == "access"));
+            if (ApiDown) throw new HttpRequestException("api_unreachable");
             if (path.EndsWith("/heartbeat") && FailHeartbeatOnce)
             {
                 if (FailHeartbeatTwice) FailHeartbeatTwice = false;

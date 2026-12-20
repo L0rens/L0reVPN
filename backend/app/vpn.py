@@ -11,7 +11,7 @@ from .auth import Input
 from .awg_profile import parameters
 from .db import connect
 from .peers import (
-    DEVICE_FIELDS, LEASE, SERVER_FIELDS, SESSION_SECONDS, endpoint, event, find_device, revoke,
+    ACTIVE_USERS, DEVICE_FIELDS, LEASE, SERVER_FIELDS, SESSION_SECONDS, endpoint, event, find_device, revoke,
     sync_server, wireguard_key,
 )
 from .security import CurrentUser, client_address, clock, digest, rate_limit, require_vip, unauthorized
@@ -29,7 +29,8 @@ CATALOG_FIELDS = f"""{SERVER_FIELDS}, NULL::integer AS ping_ms, NULL::integer AS
           AND p.lease_expires_at > now() AND p.last_handshake_at > now() - interval '3 minutes'
           AND d.revoked_at IS NULL AND u.status = 'active' AND s.status = 'active'
           AND s.starts_at <= now() AND s.expires_at > now()
-    ) END AS connected_users"""
+    ) END AS connected_users,
+    (max_users IS NOT NULL AND {ACTIVE_USERS} >= max_users) AS is_full"""
 
 
 class DeviceInput(Input):
@@ -182,7 +183,7 @@ def provision(device_id: UUID, data: Provision, user: CurrentUser, response: Res
         vip = require_vip(db, user["id"])
         device = find_device(db, user["id"], device_id, lock=True)
         server = db.execute(
-            """SELECT id, pool_index, status, protocol FROM vpn_servers
+            """SELECT id, pool_index, status, protocol, max_users FROM vpn_servers
                WHERE id = %s AND is_active AND deleted_at IS NULL FOR UPDATE""",
             (data.server_id,),
         ).fetchone()
@@ -190,6 +191,16 @@ def provision(device_id: UUID, data: Provision, user: CurrentUser, response: Res
             raise HTTPException(404, "server_not_found")
         if server["status"] != "online":
             raise HTTPException(503, "server_unavailable")
+        if server["max_users"] is not None:
+            # The row lock above serializes provisioning on this server, so the count cannot race.
+            others = db.execute(
+                """SELECT count(DISTINCT d.user_id) AS n FROM server_peers p JOIN devices d ON d.id = p.device_id
+                   WHERE p.server_id = %s AND p.status = 'active' AND p.lease_expires_at > now()
+                     AND d.revoked_at IS NULL AND d.user_id <> %s""",
+                (server["id"], user["id"]),
+            ).fetchone()["n"]
+            if others >= server["max_users"]:
+                raise HTTPException(409, "server_full")
         if server["protocol"] == "amneziawg" and x_vpn_amneziawg != "1":
             raise HTTPException(409, "client_update_required")
         affected = revoke(db, "d.id = %s AND p.server_id <> %s", (device_id, data.server_id))

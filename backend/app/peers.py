@@ -12,9 +12,14 @@ from fastapi import HTTPException
 
 from .db import connect
 
+# Users that hold a live lease on a server right now (renewed every 25 s by the apps' heartbeat).
+ACTIVE_USERS = """(SELECT count(DISTINCT d.user_id) FROM server_peers p JOIN devices d ON d.id = p.device_id
+    WHERE p.server_id = vpn_servers.id AND p.status = 'active' AND p.lease_expires_at > now()
+      AND d.revoked_at IS NULL)"""
 SERVER_FIELDS = """id, name, country, city, hostname, host(current_ip) AS current_ip,
-    wireguard_port, public_key, protocol, status, is_active, last_health_check_at, disk_percent, memory_percent, vpn_traffic_bps"""
-ADMIN_SERVER_FIELDS = f"{SERVER_FIELDS}, load_percent, ping_ms"
+    wireguard_port, public_key, protocol, status, is_active, last_health_check_at, disk_percent, memory_percent, vpn_traffic_bps,
+    max_users"""
+ADMIN_SERVER_FIELDS = f"{SERVER_FIELDS}, load_percent, ping_ms, {ACTIVE_USERS} AS active_users"
 DEVICE_FIELDS = """id, device_name, platform, platform_version, app_version, public_key,
     peer_identifier, host(last_ip) AS last_ip, last_seen_at, revoked_at, created_at, updated_at"""
 LEASE = timedelta(seconds=90)
