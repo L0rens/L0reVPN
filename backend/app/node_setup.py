@@ -153,9 +153,16 @@ class EnrollmentFlow:
 
 
 def open_ssh(address, fingerprint, timeout):
-    transport = paramiko.Transport(socket.create_connection((address, 22), timeout=timeout))
-    transport.get_security_options().key_types = ('ssh-ed25519',)
+    sock = socket.create_connection((address, 22), timeout=timeout)
     try:
+        transport = paramiko.Transport(sock)
+    except BaseException:
+        sock.close()
+        raise
+    try:
+        transport.get_security_options().key_types = ('ssh-ed25519',)
+        transport.banner_timeout = timeout
+        transport.auth_timeout = timeout
         transport.start_client(timeout=timeout)
         key = transport.get_remote_server_key()
         observed = 'SHA256:' + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('=')
@@ -210,9 +217,100 @@ def remote_install(transport, archive, username, pool, relay_key, protocol, upst
     return tuple(value.decode() for value in result.groups())
 
 
+class SSHConnection:
+    """One verified SSH transport per node, shared by independent request channels."""
+    RETRY_MIN = 30
+    RETRY_MAX = 300
+    STABLE_AFTER = 300
+
+    def __init__(self, node, private_key):
+        self.node = dict(node)
+        self.private_key = private_key
+        self._lock = threading.Lock()
+        self._closed = threading.Event()
+        self._transport = None
+        self._connected_at = 0.0
+        self._retry_at = 0.0
+        self._retry_delay = self.RETRY_MIN
+
+    def _failed(self, reason):
+        """Called with the lock held. All callers share the same retry deadline."""
+        now = time.monotonic()
+        if self._transport is not None:
+            if now - self._connected_at >= self.STABLE_AFTER:
+                self._retry_delay = self.RETRY_MIN
+            self._transport.close()
+            self._transport = None
+        delay = self._retry_delay
+        self._retry_at = now + delay
+        self._retry_delay = min(delay * 2, self.RETRY_MAX)
+        LOG.warning('Node SSH unavailable: %s (%s); retry in %ss', self.node['address'], reason, delay)
+
+    def transport(self):
+        # Serialize only connection establishment, never forwarding request data.
+        with self._lock:
+            if self._closed.is_set():
+                raise SetupFailure('SSH-связь с узлом закрыта.')
+            if self._transport is not None:
+                if self._transport.is_active() and self._transport.is_authenticated():
+                    return self._transport
+                self._failed('disconnected')
+            if time.monotonic() < self._retry_at:
+                raise SetupFailure('Узел недоступен. Повторное SSH-подключение отложено.')
+            transport = None
+            try:
+                transport = open_ssh(self.node['address'], self.node['fingerprint'], 3)
+                transport.auth_publickey('lorevpn-link', self.private_key)
+                if not transport.is_authenticated():
+                    raise paramiko.AuthenticationException('Public-key authentication was not completed')
+                transport.set_keepalive(30)
+                if self._closed.is_set():
+                    raise SetupFailure('SSH-связь с узлом закрыта.')
+            except BaseException as error:
+                if transport is not None:
+                    transport.close()
+                if not self._closed.is_set():
+                    self._failed(type(error).__name__)
+                raise
+            self._transport = transport
+            self._connected_at = time.monotonic()
+            LOG.info('Node SSH connected: %s', self.node['address'])
+            return transport
+
+    def invalidate(self, transport):
+        with self._lock:
+            # A late error on an old channel must not close a replacement session.
+            if transport is self._transport and transport is not None:
+                self._failed('transport failure')
+
+    def close(self):
+        # Mark closed before waiting for an in-flight handshake or another caller.
+        self._closed.set()
+        with self._lock:
+            if self._transport is not None:
+                self._transport.close()
+                self._transport = None
+
+
 class AgentRelay(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
     slots = threading.BoundedSemaphore(8)
+
+    def __init__(self, path, node, private_key):
+        self.node = dict(node)
+        self.connection = SSHConnection(node, private_key)
+        super().__init__(path, RelayConnection)
+
+    def update(self, node, private_key):
+        if any(self.node.get(key) != node.get(key) for key in ('address', 'fingerprint')):
+            previous = self.connection
+            self.connection = SSHConnection(node, private_key)
+            previous.close()
+        self.node = dict(node)
+
+    def server_close(self):
+        self.connection.close()
+        super().server_close()
 
     def process_request_thread(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -226,34 +324,56 @@ class AgentRelay(socketserver.ThreadingUnixStreamServer):
 
 class RelayConnection(socketserver.BaseRequestHandler):
     def handle(self):
-        node, private_key = self.server.node, self.server.private_key
+        connection = self.server.connection
+        transport = None
+        channel = None
         try:
-            with open_ssh(node['address'], node['fingerprint'], 3) as transport:
-                transport.auth_publickey('lorevpn-link', private_key)
-                with transport.open_session(timeout=3) as channel:
-                    channel.settimeout(4)
-                    channel.exec_command('forward-agent')
-                    self.request.settimeout(4)
-                    inputs = [self.request, channel]
-                    deadline = time.monotonic() + 15
-                    while time.monotonic() < deadline:
-                        readable, _, _ = select.select(inputs, [], [], 4)
-                        if not readable:
-                            break
-                        if self.request in readable:
-                            data = self.request.recv(65536)
-                            if data:
-                                channel.sendall(data)
-                            else:
-                                channel.shutdown_write()
-                                inputs.remove(self.request)
-                        if channel in readable:
-                            data = channel.recv(65536)
-                            if not data:
-                                break
-                            self.request.sendall(data)
+            transport = connection.transport()
+            try:
+                channel = transport.open_session(timeout=3)
+            except paramiko.ChannelException:
+                # A rejected channel is not a reason to redial a healthy SSH server.
+                raise
+            except (OSError, EOFError, paramiko.SSHException):
+                # Includes an unresponsive SSH session whose active flag is still set.
+                connection.invalidate(transport)
+                raise
+            channel.settimeout(4)
+            # Paramiko's channel timeout does not bound the exec acknowledgement.
+            # Only a missing reply, not an explicit channel rejection, redials SSH.
+            timer = threading.Timer(3, connection.invalidate, args=(transport,))
+            timer.daemon = True
+            timer.start()
+            try:
+                channel.exec_command('forward-agent')
+            finally:
+                timer.cancel()
+            self.request.settimeout(4)
+            inputs = [self.request, channel]
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                readable, _, _ = select.select(inputs, [], [], 4)
+                if not readable:
+                    break
+                if self.request in readable:
+                    data = self.request.recv(65536)
+                    if data:
+                        channel.sendall(data)
+                    else:
+                        channel.shutdown_write()
+                        inputs.remove(self.request)
+                if channel in readable:
+                    data = channel.recv(65536)
+                    if not data:
+                        break
+                    self.request.sendall(data)
         except (OSError, EOFError, paramiko.SSHException, SetupFailure):
             pass
+        finally:
+            if channel is not None:
+                channel.close()
+            if transport is not None and not transport.is_active():
+                connection.invalidate(transport)
 
 
 class Provisioner:
@@ -263,6 +383,8 @@ class Provisioner:
         self.source = source
         self.admin_factory = admin_factory
         self.busy = threading.Lock()
+        self._relays_lock = threading.Lock()
+        self._closed = False
         self.relays = {}
         key_path = directory / 'node-relay-key'
         if not key_path.exists():
@@ -277,16 +399,18 @@ class Provisioner:
             self.relay(node)
 
     def relay(self, node):
-        path = node['socket']
-        if path in self.relays:
-            self.relays[path].node = node
-            return
-        Path(path).unlink(missing_ok=True)
-        relay = AgentRelay(path, RelayConnection)
-        relay.node, relay.private_key = node, self.key
-        Path(path).chmod(0o600)
-        self.relays[path] = relay
-        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        with self._relays_lock:
+            if self._closed:
+                raise SetupFailure('Управление узлами остановлено.')
+            path = node['socket']
+            if path in self.relays:
+                self.relays[path].update(node, self.key)
+                return
+            Path(path).unlink(missing_ok=True)
+            relay = AgentRelay(path, node, self.key)
+            Path(path).chmod(0o600)
+            self.relays[path] = relay
+            threading.Thread(target=relay.serve_forever, daemon=True).start()
 
     def save_nodes(self, nodes):
         temp = self.registry_path.with_suffix('.tmp')
@@ -296,15 +420,28 @@ class Provisioner:
         self.nodes = nodes
 
     def forget(self, server_id):
-        path = str(self.directory / f'node-{UUID(server_id)}.sock')
-        updated = {key: value for key, value in self.nodes.items() if value['socket'] != path}
-        if len(updated) != len(self.nodes):
-            self.save_nodes(updated)
-            relay = self.relays.pop(path, None)
-            if relay:
+        with self._relays_lock:
+            path = str(self.directory / f'node-{UUID(server_id)}.sock')
+            updated = {key: value for key, value in self.nodes.items() if value['socket'] != path}
+            if len(updated) != len(self.nodes):
+                self.save_nodes(updated)
+                relay = self.relays.pop(path, None)
+                if relay:
+                    relay.connection.close()
+                    relay.shutdown()
+                    relay.server_close()
+                Path(path).unlink(missing_ok=True)
+
+    def close(self):
+        with self._relays_lock:
+            self._closed = True
+            relays, self.relays = self.relays, {}
+            for relay in relays.values():
+                relay.connection.close()
+            for path, relay in relays.items():
                 relay.shutdown()
                 relay.server_close()
-            Path(path).unlink(missing_ok=True)
+                Path(path).unlink(missing_ok=True)
 
     def start(self, user_id, fields, telegram):
         if not self.busy.acquire(blocking=False):

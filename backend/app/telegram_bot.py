@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -588,20 +589,30 @@ def main():
     ):
         telegram = TelegramApi(bot_client)
         enrollment = None
-        if os.getenv("TELEGRAM_NODE_SETUP") == "1":
-            from .node_setup import EnrollmentFlow, Provisioner
+        installer = None
+        try:
+            if os.getenv("TELEGRAM_NODE_SETUP") == "1":
+                from .node_setup import EnrollmentFlow, Provisioner
 
-            @contextmanager
-            def installer_api():
-                with httpx.Client(base_url="http://backend:8000", timeout=15, trust_env=False) as client:
-                    yield AdminApi(client, login, password)
+                @contextmanager
+                def installer_api():
+                    with httpx.Client(base_url="http://backend:8000", timeout=15, trust_env=False) as client:
+                        yield AdminApi(client, login, password)
 
-            installer = Provisioner(offset_path.parent, Path("/opt/lorevpn-node"), installer_api)
-            enrollment = EnrollmentFlow(installer, telegram)
-        commands = BotCommands(AdminApi(admin_client, login, password), admin_ids, tz, enrollment, node_owner)
-        commands.api_host = os.getenv("VPN_API_HOST", "").strip()
-        run(telegram, commands, offset_path)
+                installer = Provisioner(offset_path.parent, Path("/opt/lorevpn-node"), installer_api)
+                enrollment = EnrollmentFlow(installer, telegram)
+            commands = BotCommands(AdminApi(admin_client, login, password), admin_ids, tz, enrollment, node_owner)
+            commands.api_host = os.getenv("VPN_API_HOST", "").strip()
+            run(telegram, commands, offset_path)
+        finally:
+            if installer is not None:
+                installer.close()
+
+
+def stop_bot(_signum, _frame):
+    raise SystemExit(0)
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, stop_bot)
     main()
