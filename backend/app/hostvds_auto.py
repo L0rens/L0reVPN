@@ -89,20 +89,28 @@ class HostVdsAuto:
                         continue
                     base = https_url(endpoint['url'])
                     marker = None
-                    for _ in range(20):
-                        params = {'limit': 100}
-                        if marker:
-                            params['marker'] = marker
-                        reply = client.get(base + '/servers/detail', params=params,
-                                           headers={'X-Auth-Token': token})
-                        reply.raise_for_status()
-                        servers = reply.json()['servers']
-                        result.extend((region, server) for server in servers)
-                        if len(servers) < 100:
-                            break
-                        marker = servers[-1]['id']
-                    else:
-                        raise ValueError('Too many HostVDS servers; inventory incomplete')
+                    regional_servers = []
+                    try:
+                        for _ in range(20):
+                            params = {'limit': 100}
+                            if marker:
+                                params['marker'] = marker
+                            reply = client.get(base + '/servers/detail', params=params,
+                                               headers={'X-Auth-Token': token})
+                            reply.raise_for_status()
+                            if 'json' not in reply.headers.get('content-type', ''):
+                                raise ValueError('Non-JSON Compute API response')
+                            servers = reply.json()['servers']
+                            regional_servers.extend(servers)
+                            if len(servers) < 100:
+                                break
+                            marker = servers[-1]['id']
+                        else:
+                            raise ValueError('Too many HostVDS servers; inventory incomplete')
+                        result.extend((region, server) for server in regional_servers)
+                    except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+                        LOG.warning('HostVDS region %s unavailable (%s)', region, type(error).__name__)
+                        continue
             return result
 
     def known_ips(self):
