@@ -166,10 +166,10 @@ class HostVdsAuto:
                 name = server.get('name', '')
                 # An explicit country/city/number name plus the dedicated SSH key
                 # is an opt-in even when the hosting panel has no metadata editor.
-                named = re.fullmatch(r'lorevpn-([A-Z]{2})-([A-Za-z]+(?:-[A-Za-z]+)*)-([0-9]{1,6})', name)
+                named = re.fullmatch(r'lorevpn-([A-Za-z]{2})-([A-Za-z]+(?:-[A-Za-z]+)*)-([0-9]{1,6})', name)
                 explicit_name = bool(getattr(self, 'all_regions', False) and named and len(name) <= 68)
                 if explicit_name:
-                    declared = [named.group(1), named.group(2).replace('-', ' ')]
+                    declared = [named.group(1).upper(), named.group(2).replace('-', ' ').title()]
                     if location and declared[0] != location[0]:
                         LOG.warning('HostVDS named country conflicts with configured region %s', region)
                         continue
