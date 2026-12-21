@@ -15,7 +15,14 @@ RUN --mount=type=secret,id=proxy_ca \
     if [ -f /run/secrets/proxy_ca ]; then export SSL_CERT_FILE=/run/secrets/proxy_ca; fi \
     && GOMAXPROCS=2 CGO_ENABLED=0 go install -trimpath github.com/amnezia-vpn/amneziawg-go/v3@v3.1.20261116
 
+FROM postgres:16-bookworm AS pgclient
+
 FROM app AS telegram
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends libpq5 liblz4-1 libzstd1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=pgclient /usr/lib/postgresql/16/bin/pg_dump /usr/local/bin/pg_dump
+USER 10001:10001
 COPY --from=awg --chown=10001:10001 /go/bin/amneziawg-go /opt/lorevpn-node/
 COPY --from=wireguard --chown=10001:10001 setup-ubuntu.sh install-awg-tools.sh agent.py latency.py api-relay.sh /opt/lorevpn-node/
 COPY --from=wireguard --chown=10001:10001 systemd/ /opt/lorevpn-node/systemd/
