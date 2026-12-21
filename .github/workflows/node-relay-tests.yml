@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - 'backend/**'
+      - 'vpn-server/mock/**'
       - '.github/workflows/node-relay-tests.yml'
   push:
     branches: [main]
     paths:
       - 'backend/**'
+      - 'vpn-server/mock/**'
       - '.github/workflows/node-relay-tests.yml'
 
 permissions:
@@ -33,6 +35,9 @@ jobs:
     env:
       APP_ENV: development
       APP_SECRET: dev-only-relay-tests-secret-never-for-deployment
+      APP_ORIGIN: http://testserver
+      VPN_AGENT_URL: http://127.0.0.1:9090
+      VPN_AGENT_SECRET: relay-agent-test-only
       PGHOST: 127.0.0.1
       PGPORT: '5432'
       PGDATABASE: relay_test
@@ -50,6 +55,11 @@ jobs:
       - name: Prepare disposable test database
         working-directory: backend
         run: alembic upgrade head
+      - name: Start local development VPN agent
+        run: |
+          python vpn-server/mock/server.py > "$RUNNER_TEMP/relay-mock.log" 2>&1 &
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 \
+            http://127.0.0.1:9090/healthz
       - name: Test SSH reuse, enrollment and bot compatibility
         working-directory: backend
         run: |
