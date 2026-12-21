@@ -11,6 +11,9 @@ services:
       additional_contexts:
         wireguard: ./vpn-server
     command: ["python", "-m", "app.telegram_bot"]
+    # Backup needs access to 0600 root-owned host config and Telegram-state files.
+    # Do not mount Docker socket, SSH credentials outside listed directories, or / itself.
+    user: "0:0"
     env_file:
       - ${VIPVPN_TELEGRAM_ENV:-.env.telegram}
       - ${VIPVPN_DATABASE_ENV:-.env.production.db}
