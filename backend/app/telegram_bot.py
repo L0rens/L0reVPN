@@ -590,6 +590,7 @@ def main():
         telegram = TelegramApi(bot_client)
         enrollment = None
         installer = None
+        hostvds_auto = None
         try:
             if os.getenv("TELEGRAM_NODE_SETUP") == "1":
                 from .node_setup import EnrollmentFlow, Provisioner
@@ -601,10 +602,18 @@ def main():
 
                 installer = Provisioner(offset_path.parent, Path("/opt/lorevpn-node"), installer_api)
                 enrollment = EnrollmentFlow(installer, telegram)
+                if os.getenv("HOSTVDS_AUTO") == "1":
+                    if node_owner is None:
+                        raise SystemExit("Set TELEGRAM_OWNER_ID before enabling HOSTVDS_AUTO.")
+                    from .hostvds_auto import HostVdsAuto
+                    hostvds_auto = HostVdsAuto(installer, telegram, node_owner, offset_path.parent, os.environ)
+                    hostvds_auto.start()
             commands = BotCommands(AdminApi(admin_client, login, password), admin_ids, tz, enrollment, node_owner)
             commands.api_host = os.getenv("VPN_API_HOST", "").strip()
             run(telegram, commands, offset_path)
         finally:
+            if hostvds_auto is not None:
+                hostvds_auto.close()
             if installer is not None:
                 installer.close()
 
