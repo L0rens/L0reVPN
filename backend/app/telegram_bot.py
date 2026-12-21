@@ -36,7 +36,7 @@ HELP = """Управление L0reVPN
 /checkserver название или IP — проверить VPN-узел сейчас
 /delserver название или IP — запросить удаление узла из каталога
 /limit название или IP число — не больше стольких людей на узле одновременно (/limit … off — снять)
-/whoami — показать свой Telegram ID
+/backup — отправить владельцу зашифрованный архив БД и данных сервиса\n/whoami — показать свой Telegram ID
 
 Отчёты о проблемах из приложений приходят сюда автоматически."""
 ERRORS = {
@@ -149,7 +149,7 @@ class AdminApi:
 
 
 class BotCommands:
-    def __init__(self, admin, allowed_ids, tz, enrollment=None, node_owner=None):
+    def __init__(self, admin, allowed_ids, tz, enrollment=None, node_owner=None, backup_manager=None):
         self.admin = admin
         self.allowed_ids = allowed_ids
         self.tz = tz
@@ -157,6 +157,7 @@ class BotCommands:
         if node_owner is None and len(allowed_ids) == 1:
             node_owner = next(iter(allowed_ids))
         self.node_owner = node_owner
+        self.backup_manager = backup_manager
         self.pending_deletions = {}
         # Public API hostname (VPN_API_HOST): checked against DNS by watch_api.
         self.api_host = ""
@@ -185,6 +186,14 @@ class BotCommands:
         if not command.startswith("/"):
             return None
         args = parts[1:]
+        if command == "/backup" and user_id == self.node_owner and user_id in self.allowed_ids and not args:
+            if self.backup_manager is None:
+                return user_id, "Резервирование не настроено."
+            if self.backup_manager.start(user_id):
+                return user_id, "Запрос резервной копии принят."
+            return user_id, "Резервная копия уже создаётся."
+        if command == "/backup":
+            return None
         if command == "/whoami":
             return user_id, f"Твой Telegram ID: {user_id}"
         if user_id not in self.allowed_ids:
@@ -601,7 +610,9 @@ def main():
 
                 installer = Provisioner(offset_path.parent, Path("/opt/lorevpn-node"), installer_api)
                 enrollment = EnrollmentFlow(installer, telegram)
-            commands = BotCommands(AdminApi(admin_client, login, password), admin_ids, tz, enrollment, node_owner)
+            from .telegram_backup import BackupManager
+            commands = BotCommands(AdminApi(admin_client, login, password), admin_ids, tz, enrollment, node_owner,
+                                   backup_manager=BackupManager(telegram) if node_owner else None)
             commands.api_host = os.getenv("VPN_API_HOST", "").strip()
             run(telegram, commands, offset_path)
         finally:
