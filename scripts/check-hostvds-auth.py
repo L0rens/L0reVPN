@@ -6,7 +6,7 @@ import sys
 import urllib.error
 import urllib.request
 
-AUTH = "https://os-api.hostvds.com/eu-west3/identity/v3/auth/tokens"
+AUTH = "https://os-api.hostvds.com/eu-west2/identity/v3/auth/tokens"
 
 def main():
     credential_id = input("HostVDS Application Credential ID: ").strip()
@@ -24,7 +24,15 @@ def main():
     try:
         with urllib.request.urlopen(request, timeout=12) as response:
             token = response.headers.get("X-Subject-Token")
-            catalog = json.load(response)["token"].get("catalog", [])
+            content_type = response.headers.get("Content-Type", "")
+            if "json" not in content_type:
+                print(f"AUTH FAILED: unexpected content type {content_type.split(';')[0]}")
+                return 1
+            try:
+                catalog = json.load(response)["token"].get("catalog", [])
+            except (ValueError, KeyError, TypeError):
+                print("AUTH FAILED: invalid OpenStack JSON response")
+                return 1
     except urllib.error.HTTPError as error:
         print(f"AUTH FAILED: HTTP {error.code} (no secrets printed)")
         return 1
