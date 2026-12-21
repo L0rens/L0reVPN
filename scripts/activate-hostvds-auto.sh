@@ -32,48 +32,13 @@ for key in necessary:
         raise SystemExit('Missing HostVDS credential setting: '+key)
 if not re.search(r'(?m)^TELEGRAM_NODE_SETUP=1$',s):
     raise SystemExit('Set TELEGRAM_NODE_SETUP=1 in .env.telegram; no changes made')
-owner = re.search(r'(?m)^TELEGRAM_OWNER_ID=(\d+)
-# These two mappings have external geographic evidence: eu-west2 Paris and eu-west1 Amsterdam.
-mapping={'eu-west2:nova':['FR','Paris'],'eu-west1:nova':['NL','Amsterdam']}
-changes={'HOSTVDS_AUTO':'1','HOSTVDS_LOCATIONS':json.dumps(mapping,separators=(',',':'))}
-for key,val in changes.items():
-    s=re.sub(rf'(?m)^{key}=.*\n?', '', s)
-    s=s.rstrip('\n')+'\n'+key+'='+val+'\n'
-p.write_text(s)
-p.chmod(0o600)
-print('HostVDS enabled for Paris and Amsterdam only; other regions require verified mappings.')
-PY
-docker compose -p vipvpn-production -f docker-compose.production.yml -f docker-compose.telegram.yml config --quiet
-echo 'Building updated Telegram bot. No VPN nodes or DB will be restarted.'
-docker compose -p vipvpn-production -f docker-compose.production.yml -f docker-compose.telegram.yml build telegram-bot
-echo 'Restarting ONLY the Telegram bot with the updated image.'
-docker compose -p vipvpn-production -f docker-compose.production.yml -f docker-compose.telegram.yml up -d --no-deps telegram-bot
-echo 'HostVDS auto discovery deployed. It only acts on explicitly tagged lorevpn-* VDS using lorevpn-auto SSH key.'
-docker logs --tail 15 vipvpn-production-telegram-bot-1 2>&1 | sed -E 's/[A-Za-z0-9_-]{30,}/[redacted]/g'
-,s)
+owner = re.search(r'(?m)^TELEGRAM_OWNER_ID=(\d+)$',s)
 if not owner:
-    admins_match = re.search(r'(?m)^TELEGRAM_ADMIN_IDS=(.*)
-# These two mappings have external geographic evidence: eu-west2 Paris and eu-west1 Amsterdam.
-mapping={'eu-west2:nova':['FR','Paris'],'eu-west1:nova':['NL','Amsterdam']}
-changes={'HOSTVDS_AUTO':'1','HOSTVDS_LOCATIONS':json.dumps(mapping,separators=(',',':'))}
-for key,val in changes.items():
-    s=re.sub(rf'(?m)^{key}=.*\n?', '', s)
-    s=s.rstrip('\n')+'\n'+key+'='+val+'\n'
-p.write_text(s)
-p.chmod(0o600)
-print('HostVDS enabled for Paris and Amsterdam only; other regions require verified mappings.')
-PY
-docker compose -p vipvpn-production -f docker-compose.production.yml -f docker-compose.telegram.yml config --quiet
-echo 'Building updated Telegram bot. No VPN nodes or DB will be restarted.'
-docker compose -p vipvpn-production -f docker-compose.production.yml -f docker-compose.telegram.yml build telegram-bot
-echo 'Restarting ONLY the Telegram bot with the updated image.'
-docker compose -p vipvpn-production -f docker-compose.production.yml -f docker-compose.telegram.yml up -d --no-deps telegram-bot
-echo 'HostVDS auto discovery deployed. It only acts on explicitly tagged lorevpn-* VDS using lorevpn-auto SSH key.'
-docker logs --tail 15 vipvpn-production-telegram-bot-1 2>&1 | sed -E 's/[A-Za-z0-9_-]{30,}/[redacted]/g'
-,s)
+    admins_match = re.search(r'(?m)^TELEGRAM_ADMIN_IDS=(.*)$',s)
     admins = [item.strip() for item in admins_match.group(1).split(',')] if admins_match else []
     if len(admins) != 1 or not admins[0].isdigit() or int(admins[0]) <= 0:
         raise SystemExit('Multiple or missing Telegram admins; owner cannot be selected automatically. No changes made.')
+    s = re.sub(r'(?m)^TELEGRAM_OWNER_ID=.*\n?', '', s)
     s = s.rstrip('\n') + '\nTELEGRAM_OWNER_ID=' + admins[0] + '\n'
     print('Telegram owner inferred from the single existing admin (ID not printed).')
 # These two mappings have external geographic evidence: eu-west2 Paris and eu-west1 Amsterdam.
