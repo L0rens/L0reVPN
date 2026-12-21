@@ -7,6 +7,8 @@ import logging
 import os
 import re
 import threading
+import time
+from uuid import UUID
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -47,7 +49,7 @@ def fingerprint(key):
 
 
 class HostVdsAuto:
-    """Discover ACTIVE cloud VDS and install AmneziaWG, never delete existing nodes."""
+    """Manage explicitly enrolled HostVDS instances; retire only verified deleted instances."""
 
     def __init__(self, installer, telegram, owner_id, state_dir, config):
         self.installer, self.telegram, self.owner_id = installer, telegram, owner_id
@@ -58,6 +60,7 @@ class HostVdsAuto:
         self.credential_secret = config['HOSTVDS_APPLICATION_CREDENTIAL_SECRET']
         self.ssh_key_name = config['HOSTVDS_SSH_KEY_NAME']
         self.all_regions = config.get('HOSTVDS_ALL_REGIONS') == '1'
+        self.auto_delete = config.get('HOSTVDS_AUTO_DELETE') == '1'
         self.locations = json.loads(config['HOSTVDS_LOCATIONS'])
         if not isinstance(self.locations, dict) or not self.locations:
             raise ValueError('HOSTVDS_LOCATIONS must map region:zone to [country, city]')
@@ -81,6 +84,8 @@ class HostVdsAuto:
             catalog = response.json()['token']['catalog']
             allowed_regions = {key.split(':', 1)[0] for key in self.locations}
             result = []
+            self.complete_regions = {}
+            self.catalog_token = token
             for service in catalog:
                 if service.get('type') != 'compute':
                     continue
@@ -109,6 +114,7 @@ class HostVdsAuto:
                         else:
                             raise ValueError('Too many HostVDS servers; inventory incomplete')
                         result.extend((region, server) for server in regional_servers)
+                        self.complete_regions[region] = base
                     except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
                         LOG.warning('HostVDS region %s unavailable (%s)', region, type(error).__name__)
                         continue
@@ -152,12 +158,117 @@ class HostVdsAuto:
             self.installer.install_authenticated(
                 ['amneziawg', ip, 'root', observed, '', name, ' '.join(location)], transport)
 
+    def record_owned_nodes(self, inventory):
+        """Bind cloud UUID to managed catalog UUID while the instance still exists."""
+        state = self.read_state()
+        changed = False
+        for region, server in inventory:
+            cloud_id = server.get('id')
+            entry = state.get(cloud_id)
+            if not entry or server.get('key_name') != self.ssh_key_name:
+                continue
+            try:
+                ip = public_ipv4(server)
+            except ValueError:
+                continue
+            if entry.get('ip') != ip:
+                continue
+            matches = [(key, node) for key, node in self.installer.nodes.items()
+                       if node.get('address') == ip and node.get('fingerprint') == entry.get('fingerprint')]
+            if len(matches) != 1:
+                continue
+            key, node = matches[0]
+            filename = Path(node['socket']).name
+            try:
+                node_id = str(UUID(filename.removeprefix('node-').removesuffix('.sock')))
+            except ValueError:
+                continue
+            if entry.get('node_id') and entry['node_id'] != node_id:
+                continue
+            with self.installer.admin_factory() as api:
+                current = api.call('GET', f'/servers/{node_id}')
+            if (current.get('current_ip') != ip or current.get('public_key') != key or
+                    current.get('name') != server.get('name')):
+                continue
+            new = dict(entry, region=region, node_id=node_id, public_key=key,
+                       name=current['name'], missing_since=0, missing_count=0)
+            if new != entry:
+                state[cloud_id] = new
+                changed = True
+        if changed:
+            self.save_state(state)
+
+    def retire_missing(self, inventory):
+        """Require complete regional inventory AND repeated direct 404 confirmations."""
+        state = self.read_state()
+        present = {server.get('id') for _, server in inventory}
+        regions = getattr(self, 'complete_regions', {})
+        now = time.time()
+        for cloud_id, entry in list(state.items()):
+            if not entry.get('node_id') or not entry.get('public_key'):
+                continue
+            base = regions.get(entry.get('region'))
+            if cloud_id in present or not base:
+                if entry.get('missing_count'):
+                    entry.update(missing_count=0, missing_since=0)
+                    self.save_state(state)
+                continue
+            try:
+                cloud_id = str(UUID(cloud_id))
+                if not base.startswith('https://os-api.hostvds.com/'):
+                    continue
+                with httpx.Client(timeout=15, trust_env=False, follow_redirects=False) as client:
+                    reply = client.get(base + '/servers/' + cloud_id,
+                                       headers={'X-Auth-Token': self.catalog_token})
+                missing = reply.status_code == 404 and 'json' in reply.headers.get('content-type', '')
+                if missing:
+                    payload = reply.json()
+                    missing = isinstance(payload.get('itemNotFound'), dict)
+            except (httpx.HTTPError, ValueError, TypeError, KeyError):
+                missing = False
+            if not missing:
+                entry.update(missing_count=0, missing_since=0)
+                self.save_state(state)
+                continue
+            entry['missing_count'] = entry.get('missing_count', 0) + 1
+            if not entry.get('missing_since'):
+                entry['missing_since'] = now
+            self.save_state(state)
+            if entry['missing_count'] < 3 or now - entry['missing_since'] < 360:
+                continue
+            node_id = str(UUID(entry['node_id']))
+            node = self.installer.nodes.get(entry['public_key'])
+            if not node or node.get('address') != entry['ip'] or node.get('fingerprint') != entry['fingerprint']:
+                continue
+            if Path(node['socket']).name != f'node-{node_id}.sock':
+                continue
+            with self.installer.admin_factory() as api:
+                path = f'/servers/{node_id}'
+                current = api.call('GET', path)
+                if (current.get('current_ip') != entry['ip'] or
+                        current.get('public_key') != entry['public_key'] or
+                        current.get('name') != entry['name']):
+                    continue
+                api.call('DELETE', path)
+            self.installer.forget(node_id)
+            del state[cloud_id]
+            self.save_state(state)
+            LOG.info('HostVDS retired deleted cloud instance %s', cloud_id)
+            try:
+                self.telegram.send(self.owner_id, f'HostVDS: удалён из VPN-каталога {entry["name"]}.')
+            except Exception:
+                LOG.warning('HostVDS retirement notification failed')
+
     def sync(self):
         if not self.installer.busy.acquire(blocking=False):
             return
         try:
             known = self.known_ips()
-            for region, server in self.inventory():
+            inventory = self.inventory()
+            if getattr(self, 'auto_delete', False):
+                self.record_owned_nodes(inventory)
+                self.retire_missing(inventory)
+            for region, server in inventory:
                 if self.stop_event.is_set():
                     break
                 metadata = server.get('metadata') or {}
@@ -186,6 +297,8 @@ class HostVdsAuto:
                         continue
                     self.install_candidate(server['id'], ip, server['name'], location)
                     known.add(ip)
+                    if getattr(self, 'auto_delete', False):
+                        self.record_owned_nodes([(region, server)])
                     self.telegram.send(self.owner_id, f'HostVDS: установлен {server["name"]} ({ip}), AmneziaWG.')
                 except Exception as error:
                     # Do not log untrusted server responses or anything containing credentials.
