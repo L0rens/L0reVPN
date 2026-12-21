@@ -94,12 +94,15 @@ def main():
             inventory, _ = http_json(url + '/servers/detail?limit=100', token=token)
             machines = inventory.get('servers', [])
             zones = {str(s.get('OS-EXT-AZ:availability_zone', 'unknown')) for s in machines}
-            if machines:
-                print(f'{region}: zones={",".join(sorted(zones))} instances={len(machines)}')
-                for s in machines:
-                    print(f'  {s.get("name", "unknown")} key={s.get("key_name") or "-"} zone={s.get("OS-EXT-AZ:availability_zone", "?")}')
-            else:
-                print(f'{region}: no instances')
+            try:
+                az_payload, _ = http_json(url + '/os-availability-zone', token=token)
+                zones.update(str(z.get('zoneName')) for z in az_payload.get('availabilityZoneInfo', [])
+                             if z.get('zoneName') and z.get('zoneName') != 'internal')
+            except Exception:
+                pass
+            print(f'{region}: zones={",".join(sorted(zones)) if zones else "not listed"} instances={len(machines)}')
+            for s in machines:
+                print(f'  {s.get("name", "unknown")} key={s.get("key_name") or "-"} zone={s.get("OS-EXT-AZ:availability_zone", "?")}')
         except Exception as error:
             print(f'{region}: could not read instance list ({type(error).__name__})')
     update_env({
