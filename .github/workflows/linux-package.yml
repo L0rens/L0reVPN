@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VPN_API_URL: https://dac3bd1e7d9350b4.c30.vm.mydomain.zone/api
+  VPN_API_URL: https://lorevpn.top/api
   AWG_TOOLS_VERSION: v3.1.20260812
   AWG_GO_VERSION: v3.1.20261116
 
