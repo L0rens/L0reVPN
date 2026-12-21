@@ -11,7 +11,9 @@ services:
       additional_contexts:
         wireguard: ./vpn-server
     command: ["python", "-m", "app.telegram_bot"]
-    env_file: ${VIPVPN_TELEGRAM_ENV:-.env.telegram}
+    env_file:
+      - ${VIPVPN_TELEGRAM_ENV:-.env.telegram}
+      - ${VIPVPN_DATABASE_ENV:-.env.production.db}
     environment:
       # The bot warns the administrators when DNS for this host points away from the server.
       VPN_API_HOST: ${VPN_API_HOST:-}
@@ -19,9 +21,16 @@ services:
       VPN_API_UPSTREAM: ${VPN_API_UPSTREAM:-}
     volumes:
       - telegram_state:/var/lib/lorevpn-bot
+      - ./:/backup/project:ro
+      - /etc/vipvpn:/backup/vipvpn:ro
+      - /etc/wireguard:/backup/wireguard:ro
+      - caddy_data:/backup/caddy-data:ro
+      - caddy_config:/backup/caddy-config:ro
     depends_on:
       backend:
         condition: service_healthy
     restart: unless-stopped
 volumes:
   telegram_state:
+  caddy_data:
+  caddy_config:
