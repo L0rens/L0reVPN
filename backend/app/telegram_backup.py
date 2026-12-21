@@ -21,6 +21,9 @@ EXCLUDED_FILES = {".DS_Store"}
 BACKUP_ROOTS = (
     (Path("/backup/project"), "project"),
     (Path("/backup/vipvpn"), "host-vipvpn"),
+    (Path("/backup/wireguard"), "host-wireguard"),
+    (Path("/backup/caddy-data"), "caddy-data"),
+    (Path("/backup/caddy-config"), "caddy-config"),
     (Path("/var/lib/lorevpn-bot"), "telegram-state"),
 )
 
