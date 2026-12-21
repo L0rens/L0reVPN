@@ -57,6 +57,7 @@ class HostVdsAuto:
         self.credential_id = config['HOSTVDS_APPLICATION_CREDENTIAL_ID']
         self.credential_secret = config['HOSTVDS_APPLICATION_CREDENTIAL_SECRET']
         self.ssh_key_name = config['HOSTVDS_SSH_KEY_NAME']
+        self.all_regions = config.get('HOSTVDS_ALL_REGIONS') == '1'
         self.locations = json.loads(config['HOSTVDS_LOCATIONS'])
         if not isinstance(self.locations, dict) or not self.locations:
             raise ValueError('HOSTVDS_LOCATIONS must map region:zone to [country, city]')
@@ -85,7 +86,7 @@ class HostVdsAuto:
                     continue
                 for endpoint in service.get('endpoints', []):
                     region = endpoint.get('region')
-                    if endpoint.get('interface') != 'public' or region not in allowed_regions:
+                    if endpoint.get('interface') != 'public' or (not self.all_regions and region not in allowed_regions):
                         continue
                     base = https_url(endpoint['url'])
                     marker = None
@@ -162,9 +163,22 @@ class HostVdsAuto:
                 metadata = server.get('metadata') or {}
                 zone = server.get('OS-EXT-AZ:availability_zone', '')
                 location = self.locations.get(f'{region}:{zone}')
-                if (server.get('status') != 'ACTIVE' or metadata.get('lorevpn_auto') != '1' or
+                name = server.get('name', '')
+                # An explicit country/city/number name plus the dedicated SSH key
+                # is an opt-in even when the hosting panel has no metadata editor.
+                named = re.fullmatch(r'lorevpn-([A-Z]{2})-([A-Za-z]+(?:-[A-Za-z]+)*)-([0-9]{1,6})', name)
+                explicit_name = bool(getattr(self, 'all_regions', False) and named and len(name) <= 68)
+                if explicit_name:
+                    declared = [named.group(1), named.group(2).replace('-', ' ')]
+                    if location and declared[0] != location[0]:
+                        LOG.warning('HostVDS named country conflicts with configured region %s', region)
+                        continue
+                    if not location:
+                        location = declared
+                if (server.get('status') != 'ACTIVE' or
+                    (metadata.get('lorevpn_auto') != '1' and not explicit_name) or
                     server.get('key_name') != self.ssh_key_name or not location or
-                    not re.fullmatch(r'lorevpn-[a-zA-Z0-9-]{1,60}', server.get('name', ''))):
+                    not re.fullmatch(r'lorevpn-[a-zA-Z0-9-]{1,60}', name)):
                     continue
                 try:
                     ip = public_ipv4(server)
