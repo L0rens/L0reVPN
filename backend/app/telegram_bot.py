@@ -51,7 +51,7 @@ ACTIONS = {
     "/unblock": ("unblock", "Блокировка снята"),
     "/disconnect": ("disconnect", "VPN-сессии завершены"),
 }
-SERVER_COMMANDS = {"/servers", "/checkserver", "/delserver", "/confirmdelete", "/limit"}
+SERVER_COMMANDS = {"/servers", "/checkserver", "/delserver", "/confirmdelete", "/limit", "/backup"}
 SERVER_STATUSES = {
     "online": "в сети",
     "offline": "недоступен",
@@ -611,8 +611,9 @@ def main():
                 installer = Provisioner(offset_path.parent, Path("/opt/lorevpn-node"), installer_api)
                 enrollment = EnrollmentFlow(installer, telegram)
             from .telegram_backup import BackupManager
-            commands = BotCommands(AdminApi(admin_client, login, password), admin_ids, tz, enrollment, node_owner,
-                                   backup_manager=BackupManager(telegram) if node_owner else None)
+            effective_owner = node_owner or (next(iter(admin_ids)) if len(admin_ids) == 1 else None)
+            commands = BotCommands(AdminApi(admin_client, login, password), admin_ids, tz, enrollment, effective_owner,
+                                   backup_manager=BackupManager(telegram) if effective_owner else None)
             commands.api_host = os.getenv("VPN_API_HOST", "").strip()
             run(telegram, commands, offset_path)
         finally:
