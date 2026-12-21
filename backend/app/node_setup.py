@@ -166,7 +166,7 @@ def open_ssh(address, fingerprint, timeout):
         transport.start_client(timeout=timeout)
         key = transport.get_remote_server_key()
         observed = 'SHA256:' + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('=')
-        if not hmac.compare_digest(observed, fingerprint):
+        if fingerprint is not None and not hmac.compare_digest(observed, fingerprint):
             raise SetupFailure('SSH-отпечаток не совпадает. Сверь его с панелью VPS.')
         return transport
     except BaseException:
@@ -472,42 +472,51 @@ class Provisioner:
     def install(self, fields):
         protocol, address, username, fingerprint, password, name, location = fields
         fields[PASSWORD_STEP] = ''
+        with open_ssh(address, fingerprint, 10) as transport:
+            transport.auth_password(username, password, fallback=False)
+            self.install_authenticated(fields, transport)
+
+    def open_hostvds_ssh(self, address, fingerprint):
+        """Open an SSH connection; TOFU is restricted by OpenStack inventory and bootstrap key."""
+        return open_ssh(address, fingerprint, 10)
+
+    def install_authenticated(self, fields, transport):
+        """Provision using an already authenticated SSH transport (password or cloud key)."""
+        protocol, address, username, fingerprint, password, name, location = fields
+        fields[PASSWORD_STEP] = ''
         country, city = location.split(' ', 1)
         hostname = address.replace('.', '-') + '.sslip.io'
         if socket.gethostbyname(hostname) != address:
             raise SetupFailure('Публичное DNS-имя для этого IP пока недоступно.')
-        with open_ssh(address, fingerprint, 10) as transport:
-            transport.auth_password(username, password, fallback=False)
-            del password
-            with self.admin_factory() as api:
-                server = self.reserve(api, address, hostname, name, country, city, protocol)
-                node_id = str(UUID(server['id']))
-                path = f'/servers/{node_id}'
-                buffer = io.BytesIO()
-                with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
-                    for entry in ('setup-ubuntu.sh', 'agent.py', 'latency.py', 'api-relay.sh', 'systemd'):
+        with self.admin_factory() as api:
+            server = self.reserve(api, address, hostname, name, country, city, protocol)
+            node_id = str(UUID(server['id']))
+            path = f'/servers/{node_id}'
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
+                for entry in ('setup-ubuntu.sh', 'agent.py', 'latency.py', 'api-relay.sh', 'systemd'):
+                    archive.add(self.source / entry, arcname=entry)
+                if protocol == 'amneziawg':
+                    for entry in ('install-awg-tools.sh', 'amneziawg-go'):
                         archive.add(self.source / entry, arcname=entry)
-                    if protocol == 'amneziawg':
-                        for entry in ('install-awg-tools.sh', 'amneziawg-go'):
-                            archive.add(self.source / entry, arcname=entry)
-                        archive.add(Path(__file__).with_name('awg_profile.py'), arcname='awg_profile.py')
-                key = f'{self.key.get_name()} {self.key.get_base64()}'
-                public_key, secret = remote_install(transport, buffer.getvalue(), username, int(server['pool_index']), key, protocol)
-                node = {'address': address, 'fingerprint': fingerprint, 'secret': secret,
-                        'socket': str(self.directory / f'node-{node_id}.sock')}
-                previous = self.nodes.get(public_key)
-                if previous and previous['socket'] != node['socket']:
-                    raise SetupFailure('Этот ключ WireGuard уже принадлежит другому узлу.')
-                if (server['public_key'], server['name'], server['country'], server['city']) != (public_key, name, country, city):
-                    api.call('PATCH', path, data={'public_key': public_key, 'name': name, 'country': country, 'city': city})
-                updated = {key: value for key, value in self.nodes.items() if value['socket'] != node['socket']}
-                updated[public_key] = node
-                self.relay(node)
-                self.save_nodes(updated)
-                if not server['is_active']:
-                    api.call('POST', path + '/enable')
-                if api.call('POST', path + '/health-check')['status'] != 'online':
-                    raise SetupFailure('Узел добавлен, но агент пока не вышел в сеть. Проверь /servers.')
+                    archive.add(Path(__file__).with_name('awg_profile.py'), arcname='awg_profile.py')
+            key = f'{self.key.get_name()} {self.key.get_base64()}'
+            public_key, secret = remote_install(transport, buffer.getvalue(), username, int(server['pool_index']), key, protocol)
+            node = {'address': address, 'fingerprint': fingerprint, 'secret': secret,
+                    'socket': str(self.directory / f'node-{node_id}.sock')}
+            previous = self.nodes.get(public_key)
+            if previous and previous['socket'] != node['socket']:
+                raise SetupFailure('Этот ключ WireGuard уже принадлежит другому узлу.')
+            if (server['public_key'], server['name'], server['country'], server['city']) != (public_key, name, country, city):
+                api.call('PATCH', path, data={'public_key': public_key, 'name': name, 'country': country, 'city': city})
+            updated = {key: value for key, value in self.nodes.items() if value['socket'] != node['socket']}
+            updated[public_key] = node
+            self.relay(node)
+            self.save_nodes(updated)
+            if not server['is_active']:
+                api.call('POST', path + '/enable')
+            if api.call('POST', path + '/health-check')['status'] != 'online':
+                raise SetupFailure('Узел добавлен, но агент пока не вышел в сеть. Проверь /servers.')
 
     def reserve(self, api, address, hostname, name, country, city, protocol):
         for offset in (0, 100, 200):
