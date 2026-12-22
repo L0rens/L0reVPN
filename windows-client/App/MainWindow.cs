@@ -467,7 +467,7 @@ internal sealed class MainWindow : Window
         };
         var content = new Grid { RowDefinitions = new("*,Auto,Auto"), RowSpacing = 9 };
         var connection = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 14 };
-        var portrait = new TunnelRadar(view.Stage, P.Accent, P.Good, P.Warn, P.Muted, HackerAppearance.Motion) { Width = 198, Height = 198 };
+        var portrait = new TunnelCore(view.Stage, P.Accent, P.Good, P.Warn, P.Muted, HackerAppearance.Motion) { Width = 198, Height = 198 };
         portrait.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(portrait, 1);
         connection.Children.Add(portrait);
