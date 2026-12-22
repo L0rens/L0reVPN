@@ -61,8 +61,8 @@ android {
         applicationId = "io.lorevpn"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.1.15"
+        versionCode = 17
+        versionName = "0.1.16"
         buildConfigField("String", "API_URL", quoted(providers.gradleProperty("vpnApiUrl").orElse("").get()))
         buildConfigField("String", "API_RELAY_IP", quoted(providers.gradleProperty("vpnApiRelayIp").orElse("").get()))
         // Known addresses of the API server (deploy/api-endpoints.txt, set by CI), tried next to DNS.

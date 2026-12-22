@@ -272,19 +272,77 @@ internal sealed class AtlasOverlay : Control
     }
 }
 
-/// <summary>Minimal identity mark shared with the desktop title bar; follows the current accent.</summary>
-internal sealed class IdentitySeal : TextBlock
+/// <summary>The supplied ASCII eye, cropped and stored as a small luminance mask.</summary>
+internal sealed class IdentitySeal : Control
 {
+    private const int W=112,H=54;
+    private const string Mask="eNqtVk1vE0cYntklPc+HHa47M0Zw9O6sTduTv3Yj1At4/ZHc2iT2Jr1BSWzSHppKie1wLcSGW9UqCfSKCjjtsUKIXquqgZ/Q/9CZ9UecUCepxFhae9fz7vvxPO8zLwAfdJn6gjCEECD1ufCCgNvpsFqt17Y2reRFjTABCSdLZUJIx8kSyY3/H7GdURcKLhIsS/t+CTP7iu+Xg6VgrR5WCoSdY8RZNutX/Bq27XTFrwSu32h1vDUBzs0SRSFZg/KMFj7b5hLAGGGsAAjywdbc9a0lmS7K1LJQ9WFkao4GMATPOlJQcr130NtpHuy2eg+7nScPt7Y3HQvCqbBRDpDBaQxCpOLV+zCMPowrO2M63jo/jFMflcppfz4Mq/7asud7pQw1k3BqegZVSNlX5zf8r/devnv3T//nJ3/0+++ODl/98uj7ahjW+H9j4AohnAyVLnWJIx2bMSyFkHnp5ApZ13Ulzlrv13/A58zAszRltFyTm8CknBNuTaEJYJYJeLD2ndqw0Pv16M3hm8PDt7/1y9VO52n/efdgbpkEteIpNAgo5qRlynjtDifED+peoVAqe6XtMFeplKthvRJWl2mt9RV7nygYCGPIJwU/xEj34ASn1e/3MNS7AExdu60TnNv4+/XrnbDTO3rZf3X3W0CNhd3t/RcNH8XK8Yk8ISGUZ21GZpsFfbvwTdhq7oUr9xutZqt5hwDa2+0cvmzvMWd1wZ7EmxBg2wIBHRc4xQukY9UXRdwkgvQUUZLWjLLWayZ9r9ldv6leMLfeWKhEKSdncNorlTIQwYmKmFQxEsrVbtQwl758/OjFs1sI1hd+7x89zSPtLnGj2dp98Pm1T1aO7YiICUd9CxHZQYYgZAwZRBCsSKP+sYyk5JwnhaDSGVUGWeCkgsTzhSAbyYssxGOjbQYBuaQmyJgqOgNS67aH4F1e6Pf/+kFvT7f33z5fHG77rN3qttc9d9j8BtY4EBDUykO+z6RcIXMKSCOWzy+X3aEYXC+XlkvlBMXWuJYRFSY7CmKqVEOqLK3JmoOJMCM8TKNy7+bY7PLO3v5+reKlPu32HtZGlq5Xqq6k78IhVYDyayCz2bw9LsDH1XojrC/VZ1fq9UZjGL1RDtca4XyBM3yiJyb7S5c+qjCaVC1FYlWLwUYjFnmNB3IxS8amKVFotBp+ItHo5IdFhlcSUuYLogD1LpW2ggUYNzrtuc3M+NWzjXa7u7Oxeq/5qH0r8glpfKP3Y7646nEtzVrtoMZCcZaM7SDEFtILa3UbPKIqSP0ERkZD3TeQEh2aPaYCWYwnEm4xfTM/OJbwFQzHDRBROooCm7Pp3k/zeTbqZ1R78vT+/cerfz7T7QzR1aUVQbmtGoDqWmELRmFY0CR5W7KYMTpBEo5wuCN5RBsDkKRUwuE4AqsGOIEDnOCEoWqlBNqxctFtPnfLTJ6G6tjOZnwuvMtsOwkNCGTYOeiVODD4XNr1HoQOocd2GDOieWZzApxczk6lAsxzrvo/a5Ur9UoCZx07FUukFj0WEznIVANgdtItU516fJfjEb1URuicw5OxpKWRjJU9zwuCoFQJ67WlJSW+BfIFYwSQk4dQ9D4SSZKpD5Z4vVqtLLtBcaXdXM8Xi6FfprcZiyUAs6adfwbB045yA541YI3EUZ+3WBE5l9EMVOQw6ZTXqUJZKhDCFByUCIdxXl1f395UKiYc21b8x9YZHpWdAoWOBx0UPWPMuth8RbTGabJCzunZ05LqEz25YGRFp5fiRIxyNPCjh5pp00RUCj1xKlHXjhyhOyAzsoMQfPgFB/6GfTFyDtF5Y6QGHjGVSzSnEUMly/SN9YHi+heJIyVR";
+    public Color Accent { get; }
+    private Avalonia.Media.Imaging.WriteableBitmap? bitmap;
+    internal static byte[] ReadMask()
+    {
+        using var source=new MemoryStream(Convert.FromBase64String(Mask));
+        using var zip=new System.IO.Compression.ZLibStream(source,System.IO.Compression.CompressionMode.Decompress);
+        var bytes=new byte[W*H/2];zip.ReadExactly(bytes);return bytes;
+    }
     public IdentitySeal(Color accent)
     {
-        Text = "[/]";
-        FontFamily = new FontFamily("avares://LoreVpn/Fonts#JetBrains Mono");
-        FontSize = 36;
-        FontWeight = FontWeight.Bold;
-        Foreground = new SolidColorBrush(accent);
-        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center;
-        VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center;
-        TextAlignment = TextAlignment.Center;
-        IsHitTestVisible = false;
+        Accent=accent;IsHitTestVisible=false;
+        DetachedFromVisualTree+=(_,_)=>{bitmap?.Dispose();bitmap=null;};
+    }
+    private Avalonia.Media.Imaging.WriteableBitmap Create()
+    {
+        var mask=ReadMask();
+        var image=new Avalonia.Media.Imaging.WriteableBitmap(new PixelSize(W,H),new Vector(96,96),Avalonia.Platform.PixelFormat.Bgra8888,Avalonia.Platform.AlphaFormat.Premul);
+        using var buffer=image.Lock();
+        var row=new byte[W*4];
+        for(int y=0;y<H;y++)
+        {
+            for(int x=0;x<W;x++)
+            {
+                int i=y*W+x;
+                int a=((i%2==0?mask[i/2]>>4:mask[i/2]&15)*17);
+                row[x*4]=(byte)(Accent.B*a/255);row[x*4+1]=(byte)(Accent.G*a/255);
+                row[x*4+2]=(byte)(Accent.R*a/255);row[x*4+3]=(byte)a;
+            }
+            System.Runtime.InteropServices.Marshal.Copy(row,0,IntPtr.Add(buffer.Address,y*buffer.RowBytes),row.Length);
+        }
+        return image;
+    }
+    public override void Render(DrawingContext dc)
+    {
+        base.Render(dc);
+        var scale=Math.Min((Bounds.Width-12)/W,(Bounds.Height-12)/H);
+        if(scale<=0)return;
+        bitmap??=Create();
+        var w=W*scale;var h=H*scale;
+        dc.DrawImage(bitmap,new Rect(bitmap.Size),new Rect((Bounds.Width-w)/2,(Bounds.Height-h)/2,w,h));
+    }
+}
+
+internal sealed class CountrySeal : Control
+{
+    private static readonly Geometry Outer=Geometry.Parse("M16,1.8 L29,9 L29,23 L16,30.2 L3,23 L3,9 Z");
+    private static readonly Geometry Inner=Geometry.Parse("M16,4.7 L26.6,10.7 L26.6,14 L25,15.5 L25,16.5 L26.6,18 L26.6,21.3 L16,27.3 L5.4,21.3 L5.4,18 L7,16.5 L7,15.5 L5.4,14 L5.4,10.7 Z");
+    public string Code { get; }
+    public Color Accent { get; }
+    public CountrySeal(string country,Color accent)
+    {Code=Countries.Code(country);Accent=accent;IsHitTestVisible=false;}
+    public override void Render(DrawingContext dc)
+    {
+        base.Render(dc);
+        var s=Math.Min(Bounds.Width,Bounds.Height)/32;
+        if(s<=0)return;
+        SolidColorBrush Ink(double a)=>new(Color.FromArgb((byte)(255*a),Accent.R,Accent.G,Accent.B));
+        using var transform=dc.PushTransform(new Matrix(s,0,0,s,(Bounds.Width-32*s)/2,(Bounds.Height-32*s)/2));
+        dc.DrawGeometry(Ink(.08),new Pen(Ink(.86),1.25),Outer);
+        dc.DrawGeometry(null,new Pen(Ink(.4),.7),Inner);
+        dc.DrawLine(new Pen(Ink(.75),.9),new Point(12,7.9),new Point(16,6.1));
+        dc.DrawLine(new Pen(Ink(.75),.9),new Point(16,6.1),new Point(20,7.9));
+        dc.DrawLine(new Pen(Ink(.75),.9),new Point(12,24.1),new Point(16,25.9));
+        dc.DrawLine(new Pen(Ink(.75),.9),new Point(16,25.9),new Point(20,24.1));
+        var text=new FormattedText(Code,CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
+            new Typeface(new FontFamily("avares://LoreVpn/Fonts#JetBrains Mono"),FontStyle.Normal,FontWeight.Bold),11.6,Ink(1));
+        dc.DrawText(text,new Point((32-text.Width)/2,(32-text.Height)/2));
     }
 }

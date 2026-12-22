@@ -818,7 +818,7 @@ internal sealed class MainWindow : Window
         var online = node.Status == "online";
         var live = view.Stage == VpnStage.Connected && view.ConnectedServer == node.Id;
         var row = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 9 };
-        var badge = CountryBadge(node.Country, 30);
+        var badge = CountryBadge(node.Country, 34);
         if (!online) badge.Opacity = 0.5;
         row.Children.Add(badge);
         var name = Label(node.Name, 13, B(online ? P.Text : P.Muted), true);
@@ -905,13 +905,8 @@ internal sealed class MainWindow : Window
 
     private static Border CountryBadge(string country, double size) => new()
     {
-        Width = size, Height = size, CornerRadius = new CornerRadius(size * 0.28), Background = B(P.AccentSoft),
-        BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center,
-        Child = new TextBlock
-        {
-            Text = Countries.Code(country), FontFamily = Mono, FontWeight = FontWeight.SemiBold, FontSize = size * 0.36,
-            Foreground = B(P.Accent), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-        },
+        Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center,
+        Child = new CountrySeal(country, P.Accent),
     };
 
     private static Grid Pair(Control main, Control aside)
@@ -1441,7 +1436,7 @@ internal sealed class MainWindow : Window
             ? $"VIP до {until.ToLocalTime():dd.MM.yyyy}" : view.Subscription?.Active == true ? "VIP активен" : "Без VIP";
         var avatar = new Border
         {
-            Width = 100, Height = 100, CornerRadius = new CornerRadius(2), Background = B(P.Bg),
+            Width = 148, Height = 92, CornerRadius = new CornerRadius(2), Background = B(P.Bg),
             BorderBrush = B(P.AccentStroke), BorderThickness = new Thickness(1),
             Child = new IdentitySeal(P.Accent) { Name = "AccountSeal" },
         };
