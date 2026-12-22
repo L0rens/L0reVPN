@@ -107,7 +107,63 @@ internal sealed class AtlasCamera
     }
 }
 
-internal sealed class NetworkAtlas : Control
+internal sealed class NetworkAtlas : Grid
+{
+    private readonly AtlasSurface surface;
+    private readonly AtlasOverlay overlay;
+    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    private AtlasCamera.View last;
+    public NetworkAtlas(Palette palette, AtlasCamera camera, VpnNode? target, IReadOnlyList<VpnNode> nodes, VpnStage stage, bool motion)
+    {
+        camera.Set(target?.Id, AtlasData.Find(target), stage, motion);
+        ClipToBounds = true; IsHitTestVisible = false;
+        surface = new AtlasSurface(palette, camera, motion);
+        overlay = new AtlasOverlay(palette, camera, target, nodes, stage, motion);
+        Children.Add(surface); Children.Add(overlay);
+        last = camera.Current(motion);
+        timer.Tick += (_,_) =>
+        {
+            if (!IsEffectivelyVisible || TopLevel.GetTopLevel(this) is not Window { IsVisible:true, WindowState:not WindowState.Minimized }) return;
+            var current = camera.Current(motion);
+            if (current != last) { last = current; surface.InvalidateVisual(); }
+            overlay.InvalidateVisual();
+        };
+        AttachedToVisualTree += (_,_) => { if (motion) timer.Start(); };
+        DetachedFromVisualTree += (_,_) => timer.Stop();
+    }
+}
+
+internal sealed class AtlasSurface : Control
+{
+    private readonly Palette palette;
+    private readonly AtlasCamera camera;
+    private readonly bool motion;
+    public AtlasSurface(Palette palette, AtlasCamera camera, bool motion)
+    { this.palette=palette;this.camera=camera;this.motion=motion;IsHitTestVisible=false;ClipToBounds=true; }
+    public override void Render(DrawingContext dc)
+    {
+        base.Render(dc);
+        var w=Bounds.Width;var h=Bounds.Height;
+        if(w<30||h<30)return;
+        var v=camera.Current(motion);
+        var s=Math.Min((w-22)/360,(h-18)/148)*v.Zoom;
+        var tx=w/2-v.Longitude*s;var ty=h/2+v.Latitude*s;
+        Point P(double x,double y)=>new(x*s+tx,-y*s+ty);
+        SolidColorBrush Ink(Color c,double a)=>new(Color.FromArgb((byte)(255*a),c.R,c.G,c.B));
+        using var clip=dc.PushClip(new Rect(0,0,w,h));
+        dc.DrawRectangle(new SolidColorBrush(palette.Bg),null,new Rect(0,0,w,h));
+        var grid=new Pen(Ink(palette.Muted,.10),1);
+        for(int lon=-180;lon<=180;lon+=15)dc.DrawLine(grid,P(lon,-60),P(lon,85));
+        for(int lat=-60;lat<=90;lat+=15)dc.DrawLine(grid,P(-180,lat),P(180,lat));
+        using(dc.PushTransform(new Matrix(s,0,0,s,tx,ty)))
+        {
+            dc.DrawGeometry(Ink(palette.Accent,.09),new Pen(Ink(palette.Accent,.62),.9/s),AtlasData.Land);
+            dc.DrawGeometry(null,new Pen(Ink(palette.Accent,.29),.7/s),AtlasData.Borders);
+        }
+    }
+}
+
+internal sealed class AtlasOverlay : Control
 {
     private readonly Palette palette;
     private readonly AtlasCamera camera;
@@ -115,20 +171,15 @@ internal sealed class NetworkAtlas : Control
     private readonly AtlasLocation[] available;
     private readonly VpnStage stage;
     private readonly bool motion;
-    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(20) };
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
 
-    public NetworkAtlas(Palette palette, AtlasCamera camera, VpnNode? target, IReadOnlyList<VpnNode> nodes, VpnStage stage, bool motion)
+    public AtlasOverlay(Palette palette, AtlasCamera camera, VpnNode? target, IReadOnlyList<VpnNode> nodes, VpnStage stage, bool motion)
     {
         this.palette = palette; this.camera = camera; this.stage = stage; this.motion = motion;
         selected = AtlasData.Find(target);
         available = nodes.Where(n=>n.Status=="online").Select(AtlasData.Find).OfType<AtlasLocation>().Distinct().ToArray();
-        camera.Set(target?.Id, selected, stage, motion);
         ClipToBounds = true;
         IsHitTestVisible = false;
-        timer.Tick += (_,_) => { if (IsEffectivelyVisible && TopLevel.GetTopLevel(this) is Window { IsVisible: true, WindowState: not WindowState.Minimized }) InvalidateVisual(); };
-        AttachedToVisualTree += (_,_) => { if (motion) timer.Start(); };
-        DetachedFromVisualTree += (_,_) => timer.Stop();
     }
     private static SolidColorBrush Ink(Color c, double alpha) => new(Color.FromArgb((byte)(Math.Clamp(alpha,0,1)*255),c.R,c.G,c.B));
     private static Pen Line(Color c, double alpha, double width = 1) => new(Ink(c,alpha),width);
@@ -144,29 +195,6 @@ internal sealed class NetworkAtlas : Control
         var ty=h/2+v.Latitude*s;
         Point P(double x,double y)=>new(x*s+tx,-y*s+ty);
         using var clip=dc.PushClip(new Rect(0,0,w,h));
-        dc.DrawRectangle(new SolidColorBrush(palette.Bg),null,new Rect(0,0,w,h));
-        // True world coordinates: a geographic graticule, not imaginary network paths.
-        var grid=Line(palette.Muted,.10);
-        for(int lon=-180;lon<=180;lon+=15)
-            dc.DrawLine(grid,P(lon,-60),P(lon,85));
-        for(int lat=-60;lat<=90;lat+=15)
-            dc.DrawLine(grid,P(-180,lat),P(180,lat));
-        using(dc.PushTransform(new Matrix(s,0,0,s,tx,ty)))
-        {
-            dc.DrawGeometry(Ink(palette.Accent,.085),Line(palette.Accent,.54,.9/s),AtlasData.Land);
-            dc.DrawGeometry(null,Line(palette.Accent,.26,.7/s),AtlasData.Borders);
-        }
-
-        // A slow illumination sweep; no simulated packets, progress or fake telemetry.
-        if (motion)
-        {
-            var scan = ((t*.14)%1)*w;
-            for(int i=0;i<24;i++)
-            {
-                var x=scan-i*3;
-                dc.DrawLine(Line(palette.Accent,.14*Math.Pow(1-i/24.0,2),3),new Point(x,0),new Point(x,h));
-            }
-        }
         foreach(var loc in available)
         {
             if(selected==loc)continue;
@@ -185,6 +213,20 @@ internal sealed class NetworkAtlas : Control
             dc.DrawLine(axis,new Point(p.X,0),new Point(p.X,h));
             if(motion)
             {
+                if (active || pending)
+                {
+                    var reach=Math.Min(w,h)*.43;
+                    var angle=t*(pending?2.8:.95);
+                    for(int i=0;i<24;i++)
+                    {
+                        var a=angle-i*.026;
+                        var end=new Point(p.X+Math.Cos(a)*reach,p.Y+Math.Sin(a)*reach);
+                        dc.DrawLine(Line(tone,.14*Math.Pow(1-i/24.0,2),2.6),p,end);
+                    }
+                    dc.DrawLine(Line(tone,.70,1.3),p,new Point(p.X+Math.Cos(angle)*reach,p.Y+Math.Sin(angle)*reach));
+                    foreach(var rr in new[]{reach*.4,reach*.72,reach})
+                        dc.DrawEllipse(null,Line(tone,.16),p,rr,rr);
+                }
                 for(int i=0;i<3;i++)
                 {
                     var wave=(t/(pending?1.15:2.6)+i/3.0)%1;
@@ -203,7 +245,7 @@ internal sealed class NetworkAtlas : Control
             var city = new FormattedText(target.City.ToUpperInvariant() + " / " + target.Country, CultureInfo.InvariantCulture,
                 FlowDirection.LeftToRight, new Typeface(new FontFamily("avares://LoreVpn/Fonts#JetBrains Mono")), 11, Ink(palette.Text,1));
             var labelWidth=city.Width+18;
-            if(labelWidth<w-20)
+            if(labelWidth<w-20 && h>=40)
             {
                 var left=Math.Clamp(p.X+34,8,w-labelWidth-8);
                 var top=Math.Clamp(p.Y-34,8,h-31);
@@ -230,50 +272,59 @@ internal sealed class NetworkAtlas : Control
     }
 }
 
-/// <summary>Original faceted, anonymous mask badge. Vector drawing, tinted by the user's theme.</summary>
+/// <summary>Original hooded identity badge with filled metallic facets.</summary>
 internal sealed class IdentitySeal : Control
 {
     private readonly Color accent, surface;
     private readonly bool motion;
-    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(40) };
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
-    private static readonly Geometry Mask = Geometry.Parse("M 40,13 L 58,20 68,40 61,61 40,76 19,61 12,40 22,20 Z");
-    private static readonly Geometry Face = Geometry.Parse("M 40,18 L 56,25 60,41 54,59 40,70 26,59 20,41 24,25 Z");
+    private static readonly Geometry Hood = Geometry.Parse("M 50,5 L 78,21 94,70 76,84 50,96 24,84 6,70 22,21 Z");
+    private static readonly Geometry HoodLeft = Geometry.Parse("M 50,5 L 22,21 6,70 24,84 31,61 25,34 Z");
+    private static readonly Geometry HoodRight = Geometry.Parse("M 50,5 L 78,21 94,70 76,84 69,61 75,34 Z");
+    private static readonly Geometry Face = Geometry.Parse("M 50,23 L 70,34 72,50 65,67 50,82 35,67 28,50 30,34 Z");
+    private static readonly Geometry FaceShade = Geometry.Parse("M 50,23 L 70,34 72,50 65,67 50,82 54,58 50,46 Z");
+    private static readonly Geometry Eyes = Geometry.Parse("M 31,41 L 45,45 40,51 33,49 Z M 69,41 L 55,45 60,51 67,49 Z");
+    private static readonly Geometry Moustache = Geometry.Parse("M 50,56 L 44,57 34,55 39,62 46,63 50,60 54,63 61,62 66,55 56,57 Z");
+    private static readonly Geometry Chin = Geometry.Parse("M 46,68 L 54,68 50,77 Z");
     public IdentitySeal(Color accent, Color surface, bool motion)
     {
         this.accent=accent;this.surface=surface;this.motion=motion;
-        IsHitTestVisible=false;
-        timer.Tick+=(_,_)=>{if(IsEffectivelyVisible)InvalidateVisual();};
+        IsHitTestVisible=false;ClipToBounds=true;
+        timer.Tick+=(_,_)=>{if(IsEffectivelyVisible&&TopLevel.GetTopLevel(this) is Window {IsVisible:true,WindowState:not WindowState.Minimized})InvalidateVisual();};
         AttachedToVisualTree+=(_,_)=>{if(motion)timer.Start();};
         DetachedFromVisualTree+=(_,_)=>timer.Stop();
     }
     public override void Render(DrawingContext dc)
     {
         base.Render(dc);
-        var s=Math.Min(Bounds.Width,Bounds.Height)/80;
+        var s=Math.Min(Bounds.Width,Bounds.Height)/108;
         if(s<=0)return;
-        var time=motion?Clock.Elapsed.TotalSeconds:0;
+        var t=motion?Clock.Elapsed.TotalSeconds:0;
         SolidColorBrush B(double a)=>new(Color.FromArgb((byte)(255*Math.Clamp(a,0,1)),accent.R,accent.G,accent.B));
-        using var transform=dc.PushTransform(new Matrix(s,0,0,s,(Bounds.Width-80*s)/2,(Bounds.Height-80*s)/2));
-        dc.DrawEllipse(B(.055),new Pen(B(.24),.8),new Point(40,40),38,38);
-        dc.DrawGeometry(new SolidColorBrush(surface),new Pen(B(.8),1.25),Mask);
-        dc.DrawGeometry(B(.10),new Pen(B(.38),.7),Face);
-        var pen=new Pen(B(.9),1.45);
-        dc.DrawLine(pen,new Point(25,34),new Point(36,37));
-        dc.DrawLine(pen,new Point(44,37),new Point(55,34));
-        dc.DrawLine(pen,new Point(25,40),new Point(34,40));
-        dc.DrawLine(pen,new Point(46,40),new Point(55,40));
-        dc.DrawLine(pen,new Point(40,38),new Point(37,48));
-        dc.DrawLine(pen,new Point(37,48),new Point(43,48));
-        dc.DrawLine(pen,new Point(29,51),new Point(37,55));
-        dc.DrawLine(pen,new Point(37,55),new Point(40,52));
-        dc.DrawLine(pen,new Point(40,52),new Point(43,55));
-        dc.DrawLine(pen,new Point(43,55),new Point(51,51));
-        dc.DrawLine(pen,new Point(40,59),new Point(40,65));
-        if(motion)
+        SolidColorBrush C(string hex)=>new(Color.Parse(hex));
+        using var transform=dc.PushTransform(new Matrix(s,0,0,s,(Bounds.Width-100*s)/2,(Bounds.Height-100*s)/2));
+        dc.DrawEllipse(B(.04),new Pen(B(.22),.7),new Point(50,50),52,52);
+        for(int i=0;i<48;i++)
         {
-            var y=21+((time*.28)%1)*46;
-            dc.DrawLine(new Pen(B(.35),1),new Point(19,y),new Point(61,y));
+            var a=i*Math.PI/24;var strength=.14+.65*Math.Pow((1+Math.Cos(a-t*.8))/2,6);
+            Point At(double r)=>new(50+Math.Cos(a)*r,50+Math.Sin(a)*r);
+            dc.DrawLine(new Pen(B(strength),1),At(48),At(i%4==0?52:50));
         }
+        dc.DrawGeometry(C("#101519"),new Pen(B(.8),1.4),Hood);
+        dc.DrawGeometry(C("#29333A"),new Pen(B(.22),.6),HoodLeft);
+        dc.DrawGeometry(C("#1B252B"),new Pen(B(.22),.6),HoodRight);
+        dc.DrawGeometry(C("#050809"),null,Geometry.Parse("M 50,16 L 75,33 78,61 50,91 22,61 25,33 Z"));
+        dc.DrawGeometry(C("#DDE4E4"),new Pen(C("#687779"),.8),Face);
+        dc.DrawGeometry(C("#839296"),null,FaceShade);
+        dc.DrawGeometry(C("#111719"),null,Eyes);
+        dc.DrawGeometry(C("#182022"),null,Moustache);
+        dc.DrawGeometry(C("#172024"),null,Chin);
+        dc.DrawLine(new Pen(C("#647276"),1),new Point(50,43),new Point(46,54));
+        dc.DrawLine(new Pen(C("#EEF1EF"),1.1),new Point(46,54),new Point(52,54));
+        dc.DrawLine(new Pen(B(.8),1),new Point(33,47),new Point(40,47));
+        dc.DrawLine(new Pen(B(.8),1),new Point(60,47),new Point(67,47));
+        dc.DrawLine(new Pen(B(.55),1),new Point(22,21),new Point(50,5));
+        dc.DrawLine(new Pen(B(.42),1),new Point(50,5),new Point(78,21));
     }
 }
