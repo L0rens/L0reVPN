@@ -161,7 +161,7 @@ internal sealed class NetworkAtlas : Control
             var pending=stage is VpnStage.Connecting or VpnStage.Reconnecting or VpnStage.Disconnecting;
             var tone=palette.Accent;
             var fade=motion?Math.Clamp(camera.Age/1.0,0,1):1;
-            var axis=Line(tone,active?.26:.18);
+            var axis=Line(tone,active ? .26 : .18);
             dc.DrawLine(axis,new Point(0,p.Y),new Point(w,p.Y));
             dc.DrawLine(axis,new Point(p.X,0),new Point(p.X,h));
             if(motion)
@@ -170,7 +170,7 @@ internal sealed class NetworkAtlas : Control
                 {
                     var wave=(t/(pending?1.15:2.6)+i/3.0)%1;
                     var radius=9+wave*(active?56:pending?48:30);
-                    dc.DrawEllipse(null,Line(tone,(1-wave)*(active?.65:.27)),p,radius,radius);
+                    dc.DrawEllipse(null,Line(tone,(1-wave)*(active ? .65 : .27)),p,radius,radius);
                 }
                 if(camera.Age<1.6 && active)
                 {
@@ -180,7 +180,7 @@ internal sealed class NetworkAtlas : Control
             }
             dc.DrawEllipse(Ink(tone,.12),Line(tone,.6),p,16,16);
             dc.DrawEllipse(null,Line(tone,.90,1.5),p,9,9);
-            dc.DrawEllipse(Ink(tone,active?1:.75),null,p,4,4);
+            dc.DrawEllipse(Ink(tone,active ? 1 : .75),null,p,4,4);
             var ticks=Line(tone,.65,1.5);
             for(int i=0;i<4;i++)
             {
