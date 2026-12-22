@@ -1,0 +1,42 @@
+name: Android UI checks
+on:
+  pull_request:
+    paths:
+      - 'android-client/**'
+      - 'assets/client/**'
+      - '.github/workflows/android-ui-checks.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          # The default 'tools' package no longer exists in current sdkmanager.
+          packages: 'platform-tools'
+
+      - name: Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Read API addresses
+        id: api
+        run: echo "addresses=$(bash "$GITHUB_WORKSPACE/tools/api-addresses.sh")" >> "$GITHUB_OUTPUT"
+
+      - name: Test and compile without signing
+        working-directory: android-client
+        run: >
+          gradle --no-daemon testDebugUnitTest assembleDebug
+          -PvpnApiUrl=https://lorevpn.top/api
+          "-PvpnApiAddresses=${{ steps.api.outputs.addresses }}"

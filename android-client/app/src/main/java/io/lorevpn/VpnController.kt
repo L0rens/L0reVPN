@@ -3,7 +3,6 @@ package io.lorevpn
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
@@ -94,7 +93,7 @@ internal class VpnController(private val app: Application) {
 
     init {
         stateFlow.update {
-            it.copy(autoReconnect = preferences.getBoolean("auto_reconnect", true), excludedApps = excludedApps().size)
+            it.copy(autoReconnect = preferences.getBoolean("auto_reconnect", true), excludedApps = 0)
         }
         runCatching {
             app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
@@ -393,37 +392,11 @@ internal class VpnController(private val app: Application) {
         if (!enabled) cancelRetry()
     }
 
-    fun excludedApps(): Set<String> {
-        val stored: Set<String>? = preferences.getStringSet("excluded_apps", null)
-        return stored?.toSet() ?: emptySet()
-    }
+    fun sites(): Set<String> = preferences.getStringSet("excluded_sites", null)?.toSet().orEmpty()
 
-    fun setExcluded(packageName: String, excluded: Boolean) {
-        val apps = excludedApps().toMutableSet()
-        if (excluded) apps.add(packageName) else apps.remove(packageName)
-        preferences.edit().putStringSet("excluded_apps", apps).apply()
-        stateFlow.update { it.copy(excludedApps = apps.size) }
-    }
-
-    fun launchableApps(): List<InstalledApp> {
-        val manager = app.packageManager
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        @Suppress("DEPRECATION")
-        val activities = manager.queryIntentActivities(launcher, 0)
-        return activities.mapNotNull { info ->
-            val name = info.activityInfo?.packageName ?: return@mapNotNull null
-            if (name == app.packageName) null else InstalledApp(name, info.loadLabel(manager).toString())
-        }.distinctBy { it.packageName }.sortedBy { it.label.lowercase() }
-    }
-
-    /** Excluded apps that are still installed: Android refuses to start the VPN with an unknown package. */
-    private fun installedExclusions(): List<String> = excludedApps().filter { name ->
-        name != app.packageName && try {
-            app.packageManager.getPackageInfo(name, 0)
-            true
-        } catch (_: PackageManager.NameNotFoundException) {
-            false
-        }
+    fun saveSites(values: Set<String>) {
+        val names = values.mapNotNull(SiteRoutes::normalize).take(20).toSet()
+        preferences.edit().putStringSet("excluded_sites", names).apply()
     }
 
     /** Rebuilds the tunnel on the same server, for example to apply the split-tunnel list. */
@@ -472,7 +445,7 @@ internal class VpnController(private val app: Application) {
             "Выбран: ${node(current.selected)}",
             "Автоповтор: " + (current.retryAt?.toString() ?: "нет"),
             "VIP: ${current.vip}" + (current.vipExpiry?.let { " до $it" } ?: ""),
-            "Раздельный туннель: " + if (current.excludedApps == 0) "выключен" else "${current.excludedApps} приложений",
+            "Раздельный туннель: " + "сайтов: ${sites().size}",
             "Автопереподключение: " + if (current.autoReconnect) "включено" else "выключено",
             "Серверы: " + current.nodes.joinToString(", ") { "${it.name}=${it.status}/${it.ping ?: "—"}" },
             "",
@@ -507,6 +480,7 @@ internal class VpnController(private val app: Application) {
     }
 
     private suspend fun connectOnce(server: String) {
+        val direct = SiteRoutes.resolve(sites())
         val id = account ?: throw ApiFailure(401, "authentication_required")
         val alias = "wireguard:${api().origin}:$id"
         val pair = vault.read(alias)?.let { KeyPair(Key.fromBase64(it)) } ?: KeyPair().also {
@@ -525,7 +499,7 @@ internal class VpnController(private val app: Application) {
         val config = Config.Builder()
             .setInterface(Interface.Builder().setKeyPair(pair).parseAddresses(lease.addresses)
                 // Cloudflare through the tunnel: the node's own resolver (lease.dns) does not answer on some nodes.
-                .parseDnsServers(TUNNEL_DNS).excludeApplications(installedExclusions()).apply {
+                .parseDnsServers(TUNNEL_DNS).apply {
                 lease.amnezia?.let { profile ->
                     setJunkPacketCount(profile.getInt("jc"))
                     setJunkPacketMinSize(profile.getInt("jmin"))
@@ -539,7 +513,7 @@ internal class VpnController(private val app: Application) {
                 }
             }.build())
             .addPeer(Peer.Builder().parseEndpoint(tunnelEndpoint(lease.endpoint)).parsePublicKey(lease.serverKey)
-                .parseAllowedIPs(lease.routes).setPersistentKeepalive(lease.keepalive).build())
+                .parseAllowedIPs(SiteRoutes.allowed(lease.routes, direct)).setPersistentKeepalive(lease.keepalive).build())
             .build()
         if (backend.setState(tunnel, Tunnel.State.UP, config) != Tunnel.State.UP) throw ApiFailure(503, "server_unavailable")
         val serverKey = Key.fromBase64(lease.serverKey)
@@ -667,6 +641,7 @@ internal class VpnController(private val app: Application) {
             return
         }
         val message = when (detail) {
+            "site_route_limit" -> "Слишком много адресов для исключения. Сократи список сайтов и повтори."
             "invalid_api_origin" -> "Укажите адрес API с https://."
             "authentication_required" -> "Проверьте логин и пароль."
             "invalid_input" -> "Проверьте введённые данные."
