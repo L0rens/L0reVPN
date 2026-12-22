@@ -3,7 +3,7 @@ using Avalonia.Styling;
 
 namespace LoreVpn.App;
 
-/// <summary>Colour roles of the desktop client. Dark terminal and daylight palettes with configurable accents.</summary>
+/// <summary>Colour roles of the dark-only desktop control plane.</summary>
 internal sealed record Palette
 {
     public required bool Light { get; init; }
@@ -50,21 +50,21 @@ internal sealed record Palette
     public static readonly Palette Dark = new()
     {
         Light = false,
-        Bg = C("#080C0E"), Bar = C("#0C1114"), Panel = C("#101619"), PanelAlt = C("#141D20"),
-        Stroke = C("#263438"), StrokeStrong = C("#4B6661"),
-        Text = C("#E1EBE6"), Muted = C("#91A49D"),
-        Accent = C("#42E8A0"), AccentSoft = C("#142B23"), AccentStroke = C("#326B55"),
-        Good = C("#42E8A0"), GoodSoft = C("#142B23"), GoodStroke = C("#326B55"),
-        Warn = C("#F3C3A8"), WarnSoft = C("#3A2A26"),
-        ErrorText = C("#FFD0DE"), ErrorSoft = C("#392632"), ErrorStroke = C("#614050"),
-        Primary = C("#42E8A0"), PrimaryHover = C("#71F4B7"), PrimaryPressed = C("#2BBE82"), PrimaryInk = C("#081710"),
-        Button = C("#182124"), ButtonHover = C("#20302D"), ButtonPressed = C("#111B19"),
-        Input = C("#0A1012"), Track = C("#263438"),
-        HeroA = C("#10191A"), HeroB = C("#101619"), HeroStroke = C("#30463D"),
-        HaloIdle = [C("#233832"), C("#101619"), C("#49655D")],
-        HaloBusy = [C("#244738"), C("#101619"), C("#42E8A0")],
-        HaloGood = [C("#1A3F2E"), C("#101619"), C("#42E8A0")],
-        HaloWarn = [C("#57382F"), C("#2B1F25"), C("#B9806A")],
+        Bg = C("#0A0C0D"), Bar = C("#0D1011"), Panel = C("#121516"), PanelAlt = C("#181C1D"),
+        Stroke = C("#2A3031"), StrokeStrong = C("#4E5A59"),
+        Text = C("#F1F4F2"), Muted = C("#A5B0AE"),
+        Accent = C("#9DFB68"), AccentSoft = C("#1C2A1C"), AccentStroke = C("#587A46"),
+        Good = C("#53EBA8"), GoodSoft = C("#172B23"), GoodStroke = C("#356B51"),
+        Warn = C("#F4BA78"), WarnSoft = C("#33271B"),
+        ErrorText = C("#FF9CA5"), ErrorSoft = C("#301D22"), ErrorStroke = C("#684047"),
+        Primary = C("#9DFB68"), PrimaryHover = C("#B5FF8C"), PrimaryPressed = C("#7FCB53"), PrimaryInk = C("#101A0E"),
+        Button = C("#191E1F"), ButtonHover = C("#252D2B"), ButtonPressed = C("#151B19"),
+        Input = C("#0D1011"), Track = C("#2A3031"),
+        HeroA = C("#101916"), HeroB = C("#121516"), HeroStroke = C("#3C5346"),
+        HaloIdle = [C("#24322A"), C("#121516"), C("#587A46")],
+        HaloBusy = [C("#28412D"), C("#121516"), C("#9DFB68")],
+        HaloGood = [C("#1D392A"), C("#121516"), C("#53EBA8")],
+        HaloWarn = [C("#443224"), C("#281F19"), C("#F4BA78")],
     };
 
     public Palette WithAccent(Color color)
@@ -90,54 +90,6 @@ internal sealed record Palette
         };
     }
 
-    public static readonly Palette Day = new()
-    {
-        Light = true,
-        Bg = C("#F3F0F9"), Bar = C("#FBFAFE"), Panel = C("#FFFFFF"), PanelAlt = C("#F7F4FC"),
-        Stroke = C("#E4DCF0"), StrokeStrong = C("#B9A5E3"),
-        Text = C("#1F1830"), Muted = C("#6E6383"),
-        Accent = C("#6D4FC2"), AccentSoft = C("#EEE7FC"), AccentStroke = C("#9F86DC"),
-        Good = C("#1F8A55"), GoodSoft = C("#E2F5EA"), GoodStroke = C("#8ED1AC"),
-        Warn = C("#B4562A"), WarnSoft = C("#FCEBE2"),
-        ErrorText = C("#A3324F"), ErrorSoft = C("#FDE8EE"), ErrorStroke = C("#F2BFCD"),
-        Primary = C("#2F9E68"), PrimaryHover = C("#2A8F5E"), PrimaryPressed = C("#247E52"), PrimaryInk = C("#FFFFFF"),
-        Button = C("#F1ECFA"), ButtonHover = C("#E7DFF7"), ButtonPressed = C("#DDD3F2"),
-        Input = C("#FBFAFE"), Track = C("#E5DDF2"),
-        HeroA = C("#FFFFFF"), HeroB = C("#F4EEFF"), HeroStroke = C("#E0D5F3"),
-        HaloIdle = [C("#F1EAFD"), C("#E0D3F7"), C("#CDBDEB")],
-        HaloBusy = [C("#ECE4FF"), C("#D6C8F8"), C("#A88FE6")],
-        HaloGood = [C("#E4F6EC"), C("#C9EBD7"), C("#8ED1AC")],
-        HaloWarn = [C("#FDEDE4"), C("#F6D6C6"), C("#E8A88A")],
-    };
-}
-
-/// <summary>The user's colour scheme choice: "dark", "light" or "system". Stored next to the other settings.</summary>
-internal static class ThemeChoice
-{
-    public const string DarkMode = "dark", LightMode = "light", SystemMode = "system";
-    private static string FilePath => Path.Combine(Settings.Data, "theme");
-
-    public static string Load()
-    {
-        try
-        {
-            var value = File.Exists(FilePath) ? File.ReadAllText(FilePath).Trim() : "";
-            return value is LightMode or SystemMode ? value : DarkMode;
-        }
-        catch (IOException) { return DarkMode; }
-        catch (UnauthorizedAccessException) { return DarkMode; }
-    }
-
-    public static void Save(string value)
-    {
-        try
-        {
-            Directory.CreateDirectory(Settings.Data);
-            File.WriteAllText(FilePath, value);
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-    }
 }
 
 /// <summary>Russian names and two-letter codes for the countries the servers are usually in.</summary>
