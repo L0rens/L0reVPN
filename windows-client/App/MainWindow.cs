@@ -74,9 +74,9 @@ internal sealed class MainWindow : Window
         controller.LiveExclusions = OperatingSystem.IsWindows();
         address = Settings.Origin;
         Title = "L0reVPN";
-        Width = 1080; MinWidth = 860;
-        Height = 680; MinHeight = 570;
-        CanResize = true;
+        Width = MinWidth = MaxWidth = 1080;
+        Height = MinHeight = MaxHeight = 680;
+        CanResize = false;
         SystemDecorations = SystemDecorations.None;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Grid.SetRow(body, 1);
@@ -269,7 +269,8 @@ internal sealed class MainWindow : Window
     private Control TopBar()
     {
         var bar = new Grid { ColumnDefinitions = new("*,Auto"), Background = B(P.Bar) };
-        var drag = new Border { Background = Brushes.Transparent, Padding = new Thickness(12, 0) };
+        var drag = new Border { Name = "WindowDragRegion", Background = Brushes.Transparent, Padding = new Thickness(12, 0),
+            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
         var mark = new Border
         {
             Width = 26, Height = 26, CornerRadius = new CornerRadius(4),
