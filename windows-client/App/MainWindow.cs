@@ -55,6 +55,11 @@ internal sealed class MainWindow : Window
     private bool resume;
     private readonly Dictionary<Guid, Queue<double>> latencyHistory = new();
     private string? lastPage;
+    private Grid? workspace;
+    private PageDeck? pageDeck;
+    private TabTrack? tabTrack;
+    private TextBlock? workspaceState;
+    private readonly Dictionary<string, (Button Button, TextBlock Text, PathIcon Icon)> workspaceButtons = new();
     private TrafficPanel? trafficPanel;
     private readonly TrafficHistory trafficHistory = new();
     private readonly AtlasCamera atlasCamera = new();
@@ -167,6 +172,7 @@ internal sealed class MainWindow : Window
         P = Palette.Dark;
         if (HackerAppearance.LoadAccent() is { } accent) P = P.WithAccent(accent);
         RequestedThemeVariant = P.Variant;
+        workspace = null;
         Draw();
     }
 
@@ -238,15 +244,22 @@ internal sealed class MainWindow : Window
         shell.BorderBrush = B(P.Stroke);
         frame.Children[0] = TopBar();
         var page = view.Account is null ? "auth" : screen;
-        body.Content = view.Account is null ? DrawAuth() : Workspace(screen switch
+        if (view.Account is null)
         {
-            "settings" => DrawSettings(),
-            "author" => DrawAuthor(),
-            "split" => DrawSplit(),
-            _ => DrawHome(offset),
-        });
-        if (page != lastPage && HackerAppearance.Motion && body.Content is Control next)
-            PageMotion.Enter(next);
+            workspace = null;
+            body.Content = DrawAuth();
+        }
+        else
+        {
+            var next = Workspace(screen switch
+            {
+                "settings" => DrawSettings(),
+                "author" => DrawAuthor(),
+                "split" => DrawSplit(),
+                _ => DrawHome(offset),
+            }, page);
+            if (!ReferenceEquals(body.Content, next)) body.Content = next;
+        }
         lastPage = page;
         TrayMenuChanged?.Invoke();
     }
@@ -377,44 +390,73 @@ internal sealed class MainWindow : Window
         return Pair(identity, form);
     }
 
-    private Control Workspace(Control page)
+    private static int TabIndex(string? key) => key switch { "settings" or "author" => 1, "split" => 2, _ => 0 };
+
+    private Control Workspace(Control page, string key)
     {
-        var layout = new Grid { RowDefinitions = new("48,*,26"), RowSpacing = 12 };
-        var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
-        foreach (var (key, title, icon) in new[] {
-            ("home", "Подключение", HomePath), ("settings", "Настройки", GearPath),
-            ("split", "Раздельный туннель", SplitPath) })
+        if (workspace is null)
         {
-            var current = screen == key || key == "settings" && screen == "author";
-            var ink = B(current ? P.Accent : P.Muted);
-            var label = Label(title, 14, ink, current);
-            label.TextWrapping = TextWrapping.NoWrap;
-            label.VerticalAlignment = VerticalAlignment.Center;
-            var tab = Button(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, VerticalAlignment = VerticalAlignment.Center,
-                Children = { Glyph(icon, ink, 15), label } }, () =>
+            workspaceButtons.Clear();
+            workspace = new Grid { RowDefinitions = new("48,*,26"), RowSpacing = 12 };
+            var tabs = new Grid { ColumnDefinitions = new("170,160,230,*") };
+            var entries = new[] { ("home", "Подключение", HomePath),
+                ("settings", "Настройки", GearPath), ("split", "Раздельный туннель", SplitPath) };
+            for (var i = 0; i < entries.Length; i++)
             {
-                screen = key; Draw();
-                return key == "split" ? LoadRunningAsync() : Task.CompletedTask;
-            });
-            tab.HorizontalAlignment = HorizontalAlignment.Left;
-            tab.VerticalAlignment = VerticalAlignment.Stretch;
-            tab.VerticalContentAlignment = VerticalAlignment.Center;
-            tab.Padding = new Thickness(12, 0);
-            tab.Background = Brushes.Transparent;
-            tab.BorderBrush = current ? B(P.Accent) : Brushes.Transparent;
-            tab.BorderThickness = new Thickness(0, 0, 0, 2);
-            tab.CornerRadius = new CornerRadius(0);
-            AutomationProperties.SetName(tab, title);
-            tabs.Children.Add(tab);
+                var (target, title, icon) = entries[i];
+                var label = Label(title, 14, B(P.Muted), true);
+                label.TextWrapping = TextWrapping.NoWrap;
+                label.VerticalAlignment = VerticalAlignment.Center;
+                var glyph = Glyph(icon, B(P.Muted), 15);
+                var tab = Button(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9,
+                    VerticalAlignment = VerticalAlignment.Center, Children = { glyph, label } }, () =>
+                {
+                    if (screen == target) return Task.CompletedTask;
+                    screen = target; Draw();
+                    return target == "split" ? LoadRunningAsync() : Task.CompletedTask;
+                }, animate: false);
+                tab.VerticalAlignment = VerticalAlignment.Stretch;
+                tab.VerticalContentAlignment = VerticalAlignment.Center;
+                tab.HorizontalAlignment = HorizontalAlignment.Stretch;
+                tab.HorizontalContentAlignment = HorizontalAlignment.Center;
+                tab.Padding = new Thickness(10, 0);
+                tab.Background = Brushes.Transparent;
+                tab.BorderBrush = Brushes.Transparent;
+                tab.BorderThickness = new Thickness(0);
+                tab.CornerRadius = new CornerRadius(0);
+                tab.Resources["ButtonBackgroundPointerOver"] = B(P.AccentSoft);
+                tab.Resources["ButtonBackgroundPressed"] = B(P.PanelAlt);
+                AutomationProperties.SetName(tab, title);
+                Grid.SetColumn(tab, i); tabs.Children.Add(tab);
+                workspaceButtons[target] = (tab, label, glyph);
+            }
+            tabTrack = new TabTrack(P.Accent) { Name = "AnimatedTabTrack" };
+            Grid.SetColumnSpan(tabTrack, 4); tabs.Children.Add(tabTrack);
+            workspace.Children.Add(new Border { BorderBrush = B(P.Stroke), BorderThickness = new Thickness(0,0,0,1), Child = tabs });
+            pageDeck = new PageDeck(P) { Name = "WorkspacePageDeck" };
+            Grid.SetRow(pageDeck, 1); workspace.Children.Add(pageDeck);
+            var footer = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 12 };
+            footer.Children.Add(Tech("L0reVPN / " + AppVersion + "   ·   " + (OperatingSystem.IsWindows() ? "WINDOWS" : "LINUX"), 10, B(P.Muted)));
+            workspaceState = Tech("", 10, B(P.Muted));
+            Grid.SetColumn(workspaceState, 1); footer.Children.Add(workspaceState);
+            Grid.SetRow(footer, 2); workspace.Children.Add(footer);
         }
-        layout.Children.Add(new Border { BorderBrush = B(P.Stroke), BorderThickness = new Thickness(0,0,0,1), Child = tabs });
-        Grid.SetRow(page, 1); layout.Children.Add(page);
-        var footer = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 12 };
-        footer.Children.Add(Tech("L0reVPN / " + AppVersion + "   ·   " + (OperatingSystem.IsWindows() ? "WINDOWS" : "LINUX"), 10, B(P.Muted)));
-        var state = Tech(view.Stage.ToString().ToUpperInvariant(), 10, B(Connected ? P.Good : P.Muted));
-        Grid.SetColumn(state, 1); footer.Children.Add(state);
-        Grid.SetRow(footer, 2); layout.Children.Add(footer);
-        return layout;
+        var index = TabIndex(key);
+        foreach (var (target, elements) in workspaceButtons)
+        {
+            var active = TabIndex(target) == index;
+            elements.Text.Foreground = B(active ? P.Accent : P.Muted);
+            elements.Icon.Foreground = B(active ? P.Accent : P.Muted);
+            elements.Button.Background = active ? B(P.AccentSoft) : Brushes.Transparent;
+        }
+        var animate = lastPage is not null && lastPage != "auth" && key != lastPage && HackerAppearance.Motion;
+        var positions = new[] { 0d, 170d, 330d };
+        var widths = new[] { 170d, 160d, 230d };
+        tabTrack!.Select(positions[index], widths[index], animate);
+        pageDeck!.ShowPage(page, animate, index >= TabIndex(lastPage));
+        workspaceState!.Text = view.Stage.ToString().ToUpperInvariant();
+        workspaceState.Foreground = B(Connected ? P.Good : P.Muted);
+        return workspace;
     }
 
     private Control DrawHome(double oldOffset)
@@ -463,14 +505,14 @@ internal sealed class MainWindow : Window
             Tech("NETWORK / ATLAS", 11, B(P.Accent), true),
             Label("Карта сети", 25, B(P.Text), true) } };
         header.Children.Add(heading);
-        var phase = Connected ? "ACTIVE TUNNEL" : IsConnecting ? "HANDSHAKE" : "STANDBY";
+        var phase = Connected ? "ACTIVE TUNNEL" : IsConnecting ? "CONNECTING" : "STANDBY";
         var chip = StateChip(phase, Connected || IsConnecting ? P.Accent : P.Muted, Connected || IsConnecting ? P.AccentSoft : P.PanelAlt);
         chip.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(chip, 1); header.Children.Add(chip);
         panel.Children.Add(header);
         var map = new NetworkAtlas(P, atlasCamera, target, nodes, view.Stage, HackerAppearance.Motion) { Name = "NetworkAtlas" };
         var viewport = new Border { Background = B(P.Bg), BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1),
-            ClipToBounds = true, Child = map };
+            ClipToBounds = true, IsHitTestVisible = false, Child = map };
         Grid.SetRow(viewport, 1); panel.Children.Add(viewport);
         var info = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 10 };
         var place = target is null ? "Узел не выбран" : string.IsNullOrWhiteSpace(target.City)
@@ -483,11 +525,11 @@ internal sealed class MainWindow : Window
         info.Children.Add(description);
         var coordinateText = loc is { } p ? FormattableString.Invariant($"{Math.Abs(p.Latitude):F2}° {(p.Latitude >= 0 ? "N" : "S")}   {Math.Abs(p.Longitude):F2}° {(p.Longitude >= 0 ? "E" : "W")}") : "—";
         var coords = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Children = {
-            Tech("CITY / APPROX.", 10, B(P.Muted)),
+            Tech("CITY / APPROX. · OFFLINE", 10, B(P.Muted)),
             Tech(coordinateText, 12, B(P.Accent), true) } };
         Grid.SetColumn(coords, 1); info.Children.Add(coords);
         Grid.SetRow(info, 2); panel.Children.Add(info);
-        ToolTip.SetTip(viewport, "Офлайн-карта Natural Earth. Координаты относятся к городу из каталога VPN, а не к точному адресу сервера или пользователя.");
+
         return Hero(panel, 18);
     }
 
@@ -515,7 +557,7 @@ internal sealed class MainWindow : Window
             VpnStage.Error or VpnStage.ServerUnavailable => P.HaloWarn,
             _ => P.HaloIdle,
         };
-        var content = new Grid { RowDefinitions = new("Auto,Auto,Auto"), RowSpacing = 8 };
+        var content = new Grid { RowDefinitions = new("Auto,Auto,Auto,Auto"), RowSpacing = 8 };
         var connection = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 14 };
         var portrait = new TunnelCore(view.Stage, P.Accent, P.Good, P.Warn, P.Muted, HackerAppearance.Motion) { Width = 94, Height = 94 };
         portrait.VerticalAlignment = VerticalAlignment.Center;
@@ -646,6 +688,8 @@ internal sealed class MainWindow : Window
         }
         Grid.SetRow(footer, 2);
         content.Children.Add(footer);
+        var rail = new SignalRail(P.Accent, HackerAppearance.Motion, Connected || IsConnecting) { Height = 6 };
+        Grid.SetRow(rail, 3); content.Children.Add(rail);
         return Hero(content, 12);
     }
 
@@ -1396,7 +1440,7 @@ internal sealed class MainWindow : Window
             ? $"VIP до {until.ToLocalTime():dd.MM.yyyy}" : view.Subscription?.Active == true ? "VIP активен" : "Без VIP";
         var avatar = new Border
         {
-            Width = 80, Height = 80, CornerRadius = new CornerRadius(2), Background = B(P.Bg),
+            Width = 100, Height = 100, CornerRadius = new CornerRadius(2), Background = B(P.Bg),
             BorderBrush = B(P.AccentStroke), BorderThickness = new Thickness(1),
             Child = new IdentitySeal(P.Accent, P.Panel, HackerAppearance.Motion) { Name = "AccountSeal" },
         };
@@ -1668,7 +1712,7 @@ internal sealed class MainWindow : Window
         }
     }
 
-    private Button Button(object content, Func<Task> click, bool primary = false)
+    private Button Button(object content, Func<Task> click, bool primary = false, bool animate = true)
     {
         var button = new Button
         {
@@ -1703,7 +1747,7 @@ internal sealed class MainWindow : Window
             button.Resources["ButtonBorderBrushDisabled"] = B(P.GoodStroke);
             button.Resources["ButtonForegroundDisabled"] = B(P.Light ? P.Good : P.Muted);
         }
-        if (HackerAppearance.Motion) PageMotion.BindButton(button);
+        if (animate && HackerAppearance.Motion) PageMotion.BindButton(button);
         button.Click += async (_, _) => await click();
         return button;
     }
