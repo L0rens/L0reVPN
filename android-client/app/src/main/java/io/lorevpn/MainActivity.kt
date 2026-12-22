@@ -203,7 +203,7 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
                 }
                 item {
                     OutlinedButton(onClick = { screen = "split" }) {
-                        Text(if (state.excludedApps == 0) "Раздельный туннель" else "Раздельный туннель · ${state.excludedApps}")
+                        Text("Раздельный туннель · сайты")
                     }
                 }
                 item { OutlinedButton(onClick = { controller.devices(); screen = "devices" }) { Text("Устройства") } }
@@ -411,38 +411,48 @@ private fun RetryCountdown(at: java.time.Instant) {
 
 @Composable
 private fun SplitTunnelScreen(modifier: Modifier, state: VpnState, controller: VpnController, back: () -> Unit) {
-    var apps by remember { mutableStateOf<List<InstalledApp>?>(null) }
-    var excluded by remember { mutableStateOf(controller.excludedApps()) }
-    var filter by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(Unit) { apps = withContext(Dispatchers.IO) { controller.launchableApps() } }
-    val shown = apps.orEmpty().filter { filter.isBlank() || it.label.contains(filter, ignoreCase = true) }
-        .sortedByDescending { it.packageName in excluded }
-    LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    var sites by remember { mutableStateOf(controller.sites()) }
+    var input by rememberSaveable { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun save(values: Set<String>) {
+        controller.saveSites(values)
+        sites = controller.sites()
+        error = null
+    }
+    LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { TextButton(onClick = back) { Text("← Настройки") } }
         item {
-            Text("Раздельный туннель", style = MaterialTheme.typography.headlineMedium)
-            Text("Отмеченные приложения работают напрямую, мимо VPN. Остальные — через VPN.",
+            Text("Раздельный туннель", style = MaterialTheme.typography.headlineSmall)
+            Mono("САЙТЫ / ${sites.size}")
+            Text("При подключении адреса этих сайтов пойдут напрямую. Другие сайты на тех же IP тоже могут открываться без VPN. Поддомены добавляй отдельно.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        item {
+            OutlinedTextField(input, { input = it.take(300); error = null }, Modifier.fillMaxWidth(),
+                label = { Text("Домен сайта") }, placeholder = { Text("avito.ru") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+        item {
+            Button(onClick = {
+                val name = SiteRoutes.normalize(input)
+                when {
+                    name == null -> error = "Введи домен сайта, например avito.ru."
+                    name in sites -> error = "Уже в списке."
+                    sites.size >= 20 -> error = "Можно добавить до 20 сайтов."
+                    else -> { save(sites + name); input = "" }
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text("Добавить сайт") }
         }
         if (state.stage == Stage.Connected) item {
             OutlinedButton(onClick = { controller.reconnect() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Применить сейчас (переподключить)")
+                Text("Применить сейчас и переподключиться")
             }
         }
-        item { Input(filter, { filter = it }, "Поиск приложения", KeyboardType.Text) }
-        if (apps == null) item { CircularProgressIndicator() }
-        items(shown, key = InstalledApp::packageName) { app ->
-            val checked = app.packageName in excluded
+        items(sites.sorted(), key = { it }) { name ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = checked, onCheckedChange = { value ->
-                    controller.setExcluded(app.packageName, value)
-                    excluded = controller.excludedApps()
-                })
-                Column(Modifier.weight(1f)) {
-                    Text(app.label)
-                    Text(app.packageName, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall)
-                }
+                Text(name, Modifier.weight(1f))
+                TextButton(onClick = { save(sites - name) }) { Text("Убрать") }
             }
         }
     }
