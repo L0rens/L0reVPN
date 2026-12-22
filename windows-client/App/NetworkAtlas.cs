@@ -324,10 +324,29 @@ internal sealed class CountrySeal : Control
 {
     private static readonly Geometry Outer=Geometry.Parse("M16,1.8 L29,9 L29,23 L16,30.2 L3,23 L3,9 Z");
     private static readonly Geometry Inner=Geometry.Parse("M16,4.7 L26.6,10.7 L26.6,14 L25,15.5 L25,16.5 L26.6,18 L26.6,21.3 L16,27.3 L5.4,21.3 L5.4,18 L7,16.5 L7,15.5 L5.4,14 L5.4,10.7 Z");
+    // Offline atlas rendered from Wilhelm Haager's worldflags (TeX Live), with a custom HK mark.
+    // 10 columns of 72 x 48 artwork, padded with two pixels on all sides.
+    private static readonly string[] Codes = "AE AL AM AR AT AU AZ BA BD BE BG BH BR BY CA CH CL CN CO CY CZ DE DK EE EG ES FI FR GB GE GR HK HR HU ID IE IL IN IS IT JP KE KR KZ LI LT LU LV MA MD ME MK MX MY NG NL NO NZ PE PH PK PL PT QA RO RS RU SA SE SG SI SK TH TR TW UA US UZ VN ZA".Split(' ');
+    private static readonly Lazy<Avalonia.Media.Imaging.Bitmap> Flags = new(() =>
+    {
+        using var stream = typeof(CountrySeal).Assembly.GetManifestResourceStream("L0reVPN.Flags.png")
+            ?? throw new InvalidOperationException("Missing flag atlas");
+        return new Avalonia.Media.Imaging.Bitmap(stream);
+    });
+
+    internal static PixelSize AtlasSize => Flags.Value.PixelSize;
+    internal Rect? FlagSource { get; }
     public string Code { get; }
     public Color Accent { get; }
     public CountrySeal(string country,Color accent)
-    {Code=Countries.Code(country);Accent=accent;IsHitTestVisible=false;}
+    {
+        Code = Countries.Code(country);
+        Accent = accent;
+        IsHitTestVisible = false;
+        int index = Countries.FlagCode(country) is { } iso ? Array.IndexOf(Codes, iso) : -1;
+        if (index >= 0)
+            FlagSource = new Rect(index % 10 * 76 + 2, index / 10 * 52 + 2, 72, 48);
+    }
     public override void Render(DrawingContext dc)
     {
         base.Render(dc);
@@ -335,6 +354,14 @@ internal sealed class CountrySeal : Control
         if(s<=0)return;
         SolidColorBrush Ink(double a)=>new(Color.FromArgb((byte)(255*a),Accent.R,Accent.G,Accent.B));
         using var transform=dc.PushTransform(new Matrix(s,0,0,s,(Bounds.Width-32*s)/2,(Bounds.Height-32*s)/2));
+        if (FlagSource is { } source)
+        {
+            dc.DrawGeometry(Ink(.13), new Pen(Ink(.76), 1), Outer);
+            using (dc.PushGeometryClip(Inner))
+                dc.DrawImage(Flags.Value, source, new Rect(3, 4, 26, 24));
+            dc.DrawGeometry(null, new Pen(Ink(.32), .6), Inner);
+            return;
+        }
         dc.DrawGeometry(Ink(.08),new Pen(Ink(.86),1.25),Outer);
         dc.DrawGeometry(null,new Pen(Ink(.4),.7),Inner);
         dc.DrawLine(new Pen(Ink(.75),.9),new Point(12,7.9),new Point(16,6.1));
