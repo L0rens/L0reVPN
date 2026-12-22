@@ -426,6 +426,7 @@ internal sealed class MainWindow : Window
                 tab.CornerRadius = new CornerRadius(0);
                 tab.Resources["ButtonBackgroundPointerOver"] = B(P.AccentSoft);
                 tab.Resources["ButtonBackgroundPressed"] = B(P.PanelAlt);
+                tab.Name = "WorkspaceTab_" + target;
                 AutomationProperties.SetName(tab, title);
                 Grid.SetColumn(tab, i); tabs.Children.Add(tab);
                 workspaceButtons[target] = (tab, label, glyph);
@@ -447,6 +448,9 @@ internal sealed class MainWindow : Window
             var active = TabIndex(target) == index;
             elements.Text.Foreground = B(active ? P.Accent : P.Muted);
             elements.Icon.Foreground = B(active ? P.Accent : P.Muted);
+            // The workspace is persistent and may have been created during account
+            // restore while busy was true. Navigation is local and stays enabled.
+            elements.Button.IsEnabled = true;
             elements.Button.Background = active ? B(P.AccentSoft) : Brushes.Transparent;
         }
         var animate = lastPage is not null && lastPage != "auth" && key != lastPage && HackerAppearance.Motion;
