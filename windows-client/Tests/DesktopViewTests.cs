@@ -33,9 +33,11 @@ public sealed class DesktopViewTests
         var controller = new VpnController(new MemorySecrets(), new NoBroker(), http);
         var window = new MainWindow(controller);
         Assert.Equal("L0reVPN", window.Title);
-        Assert.Equal(700, window.Width);
-        Assert.Equal(400, window.Height);
-        Assert.False(window.CanResize);
+        Assert.Equal(1080, window.Width);
+        Assert.Equal(860, window.MinWidth);
+        Assert.Equal(680, window.Height);
+        Assert.Equal(570, window.MinHeight);
+        Assert.True(window.CanResize);
         Assert.Equal(SystemDecorations.None, window.SystemDecorations);
         Assert.Contains(window.GetLogicalDescendants().OfType<Image>(), image => image.Name == "TaiMascot" && image.Source is not null);
         var fields = window.GetLogicalDescendants().OfType<TextBox>().ToList();
