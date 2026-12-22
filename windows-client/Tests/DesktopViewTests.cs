@@ -37,10 +37,10 @@ public sealed class DesktopViewTests
         var controller = new VpnController(new MemorySecrets(), new NoBroker(), http);
         var window = new MainWindow(controller);
         Assert.Equal("L0reVPN", window.Title);
-        Assert.Equal(1080, window.Width);
+        Assert.Equal(1260, window.Width);
         Assert.Equal(window.Width, window.MinWidth);
         Assert.Equal(window.Width, window.MaxWidth);
-        Assert.Equal(680, window.Height);
+        Assert.Equal(760, window.Height);
         Assert.Equal(window.Height, window.MinHeight);
         Assert.Equal(window.Height, window.MaxHeight);
         Assert.False(window.CanResize);
@@ -97,9 +97,11 @@ public sealed class DesktopViewTests
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         typeof(MainWindow).GetField("view", flags)!.SetValue(window, view);
         var directory = Environment.GetEnvironmentVariable("LOREVPN_SCREENSHOTS");
-        foreach (var page in new[] { "home", "settings" })
+        foreach (var page in new[] { "home", "connected", "settings" })
         {
-            typeof(MainWindow).GetField("screen", flags)!.SetValue(window, page);
+            var current = page == "connected" ? view with { Stage = VpnStage.Connected, ConnectedServer = nodes[0].Id, ConnectedAt = now } : view;
+            typeof(MainWindow).GetField("view", flags)!.SetValue(window, current);
+            typeof(MainWindow).GetField("screen", flags)!.SetValue(window, page == "connected" ? "home" : page);
             typeof(MainWindow).GetMethod("Draw", flags)!.Invoke(window, null);
             var content = (Control)window.Content!;
             var labels = content.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
@@ -108,8 +110,17 @@ public sealed class DesktopViewTests
             Assert.DoesNotContain("Светлая", labels);
             Assert.DoesNotContain("Сообщить о проблеме", labels);
             Assert.DoesNotContain("Помощь и данные", labels);
-            if (page == "home") Assert.Contains("VPN отключён", labels);
-            else Assert.Contains(content.GetLogicalDescendants().OfType<AccentWheel>(), _ => true);
+            if (page != "settings")
+            {
+                Assert.Contains(page == "connected" ? "VPN подключён" : "VPN отключён", labels);
+                Assert.Contains(content.GetLogicalDescendants().OfType<NetworkAtlas>(), atlas => atlas.Name == "NetworkAtlas");
+                Assert.Contains("Paris / Франция", labels);
+            }
+            else
+            {
+                Assert.Contains(content.GetLogicalDescendants().OfType<AccentWheel>(), _ => true);
+                Assert.Contains(content.GetLogicalDescendants().OfType<IdentitySeal>(), seal => seal.Name == "AccountSeal");
+            }
             // Do not open the live MainWindow: its Opened handler starts account
             // restore and the privileged tunnel broker. Render the real controls
             // in a passive host using the synthetic data above instead.
@@ -117,10 +128,10 @@ public sealed class DesktopViewTests
             {
                 Directory.CreateDirectory(directory);
                 window.Content = null;
-                var host = new Window { Width = 1080, Height = 680, SystemDecorations = SystemDecorations.None,
+                var host = new Window { Width = 1260, Height = 760, SystemDecorations = SystemDecorations.None,
                     RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark, Content = content };
                 host.Show();
-                await Task.Delay(350);
+                await Task.Delay(1250);
                 using var frame = host.CaptureRenderedFrame();
                 Assert.NotNull(frame);
                 frame!.Save(Path.Combine(directory, page + ".png"));
@@ -129,6 +140,33 @@ public sealed class DesktopViewTests
                 window.Content = content;
             }
         }
+    }
+
+    [AvaloniaFact]
+    public void AtlasUsesBundledGeographyAndNeverInventsUnknownCoordinates()
+    {
+        var node = new VpnNode(Guid.NewGuid(), "demo", "FR", "Paris", "online");
+        var paris = AtlasData.Find(node);
+        Assert.NotNull(paris);
+        Assert.InRange(paris.Value.Latitude, 48.8, 48.9);
+        Assert.InRange(paris.Value.Longitude, 2.3, 2.4);
+        Assert.Null(AtlasData.Find(node with { City = "UnknownCity999" }));
+        Assert.Null(AtlasData.Find(node with { Country = "DE" }));
+        var camera = new AtlasCamera();
+        camera.Set(node.Id, paris, VpnStage.Connected, false);
+        Assert.Equal(3.25, camera.Current(false).Zoom);
+        Assert.Equal(paris.Value.Latitude, camera.Current(false).Latitude);
+        camera.Set(node.Id, paris, VpnStage.Disconnected, false);
+        Assert.Equal(1, camera.Current(false).Zoom);
+    }
+
+    [Fact]
+    public void AccentAlsoColorsVipAndOnlineIndicators()
+    {
+        var palette = Palette.Dark.WithAccent(Color.Parse("#DB175A"));
+        Assert.Equal(palette.Accent, palette.Good);
+        Assert.Equal(palette.AccentSoft, palette.GoodSoft);
+        Assert.Equal(palette.AccentStroke, palette.GoodStroke);
     }
 
     [Fact]
