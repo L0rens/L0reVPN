@@ -288,10 +288,24 @@ public sealed class DesktopViewTests
             {
                 var badge = new CountrySeal(country,color);
                 Assert.Equal(country,badge.Code);
+                Assert.NotNull(badge.FlagSource);
                 Assert.Equal(color,badge.Accent);
                 Assert.False(badge.IsHitTestVisible);
             }
         }
+    }
+
+    [AvaloniaFact]
+    public void FlagArtworkIsBundledAndMappedByCountry()
+    {
+        Assert.Equal(760, CountrySeal.AtlasSize.Width);
+        Assert.Equal(416, CountrySeal.AtlasSize.Height);
+        var lv = new CountrySeal("LV", Colors.White);
+        Assert.Equal(lv.FlagSource, new CountrySeal("Латвия", Colors.Red).FlagSource);
+        Assert.Equal(lv.FlagSource, new CountrySeal("Latvia", Colors.Blue).FlagSource);
+        Assert.NotEqual(lv.FlagSource, new CountrySeal("FI", Colors.White).FlagSource);
+        Assert.Null(new CountrySeal("ZZ", Colors.White).FlagSource);
+        Assert.Null(new CountrySeal("Atlantis", Colors.White).FlagSource);
     }
 
     [Fact]

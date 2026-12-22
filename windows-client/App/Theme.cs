@@ -120,9 +120,19 @@ internal static class Countries
     public static string Name(string country) =>
         Known.TryGetValue(country.Trim(), out var known) ? known.Name : country;
 
-    public static string Code(string country)
+    public static string? FlagCode(string country)
     {
         if (Known.TryGetValue(country.Trim(), out var known)) return known.Code;
+        foreach (var item in Known.Values)
+            if (string.Equals(item.Name, country.Trim(), StringComparison.OrdinalIgnoreCase))
+                return item.Code;
+        var raw = country.Trim();
+        return raw.Length == 2 ? raw.ToUpperInvariant() : null;
+    }
+
+    public static string Code(string country)
+    {
+        if (FlagCode(country) is { } code) return code;
         var letters = new string(country.Where(char.IsLetter).Take(2).ToArray());
         return letters.Length == 0 ? "··" : letters.ToUpperInvariant();
     }
