@@ -4,6 +4,8 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.LogicalTree;
+using Avalonia.Input;
+using Avalonia.VisualTree;
 using Avalonia.Media;
 using System.Reflection;
 using Avalonia.Themes.Fluent;
@@ -142,9 +144,9 @@ public sealed class DesktopViewTests
             }
             if (page == "settings" && HackerAppearance.Motion)
             {
-                var curtain = Assert.Single(deck.Children.OfType<RevealCurtain>());
-                Assert.True(curtain.Running);
-                await Task.Delay(160);
+                var veil = Assert.Single(deck.Children.OfType<PageVeil>());
+                Assert.True(veil.Running);
+                await Task.Delay(80);
                 using var transitionFrame = host.CaptureRenderedFrame();
                 Assert.NotNull(transitionFrame);
                 if (!string.IsNullOrEmpty(directory))
@@ -162,6 +164,52 @@ public sealed class DesktopViewTests
                 frame!.Save(Path.Combine(directory, page + ".png"));
             }
         }
+        }
+        finally { host.Content = null; host.Close(); window.Content = content; }
+    }
+
+    [AvaloniaFact]
+    public async Task NavigationRespondsToRealPointerClicksAfterBusyAccountRestore()
+    {
+        using var http = new HttpClient();
+        var window = new MainWindow(new VpnController(new MemorySecrets(), new NoBroker(), http));
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var view = new ClientView(new Account(Guid.NewGuid(), "demo"),
+            new VpnSubscription("active", DateTimeOffset.UtcNow.AddDays(30), DateTimeOffset.UtcNow.AddDays(-1)),
+            new[] { new VpnNode(Guid.NewGuid(), "demo-FR-Paris", "FR", "Paris", "online") },
+            VpnStage.Disconnected);
+        var busy = typeof(MainWindow).GetField("busy", flags)!;
+        var screen = typeof(MainWindow).GetField("screen", flags)!;
+        var draw = typeof(MainWindow).GetMethod("Draw", flags)!;
+        typeof(MainWindow).GetField("view", flags)!.SetValue(window, view);
+        busy.SetValue(window, true);
+        draw.Invoke(window, null);
+        var content = (Control)window.Content!;
+        window.Content = null;
+        var host = new Window { Width = 1260, Height = 760, SystemDecorations = SystemDecorations.None,
+            RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark, Content = content };
+        host.Show();
+        try
+        {
+            busy.SetValue(window, false);
+            draw.Invoke(window, null);
+            await Task.Delay(100);
+            foreach (var target in new[] { "settings", "split", "home", "settings" })
+            {
+                var tab = Assert.Single(content.GetLogicalDescendants().OfType<Button>().Where(b => b.Name == "WorkspaceTab_" + target));
+                Assert.True(tab.IsEnabled);
+                var center = tab.TranslatePoint(new Point(tab.Bounds.Width / 2, tab.Bounds.Height / 2), host);
+                Assert.NotNull(center);
+                host.MouseMove(center.Value);
+                host.MouseDown(center.Value, MouseButton.Left);
+                host.MouseUp(center.Value, MouseButton.Left);
+                await Task.Delay(80);
+                Assert.Equal(target, screen.GetValue(window));
+                var labels = content.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
+                if (target == "settings") Assert.Contains("Аккаунт", labels);
+                if (target == "split") Assert.Contains("Открытые программы", labels);
+                if (target == "home") Assert.Contains("VPN отключён", labels);
+            }
         }
         finally { host.Content = null; host.Close(); window.Content = content; }
     }
@@ -196,13 +244,13 @@ public sealed class DesktopViewTests
     public void PageRevealRemainsActiveAcrossSamePageDataUpdates()
     {
         var deck = new PageDeck(Palette.Dark);
-        deck.ShowPage(new TextBlock { Text = "a" }, true, true);
-        var curtain = Assert.Single(deck.Children.OfType<RevealCurtain>());
-        Assert.True(curtain.Running);
-        deck.ShowPage(new TextBlock { Text = "b" }, false, true);
-        if (HackerAppearance.Motion) Assert.True(curtain.Running);
-        curtain.Finish();
-        Assert.False(curtain.Running);
+        deck.ShowPage(new TextBlock { Text = "a" }, true);
+        var veil = Assert.Single(deck.Children.OfType<PageVeil>());
+        Assert.Equal(HackerAppearance.Motion, veil.Running);
+        deck.ShowPage(new TextBlock { Text = "b" }, false);
+        if (HackerAppearance.Motion) Assert.True(veil.Running);
+        veil.Finish();
+        Assert.False(veil.Running);
     }
 
     [AvaloniaFact]
