@@ -94,7 +94,8 @@ internal sealed class MainWindow : Window
         };
         controller.Changed += update => Dispatcher.UIThread.Post(() =>
         {
-            if (view.Stage != update.Stage || view.ConnectedServer != update.ConnectedServer) trafficHistory.Reset();
+            var previous = view;
+            if (previous.Stage != update.Stage || previous.ConnectedServer != update.ConnectedServer) trafficHistory.Reset();
             view = update;
             foreach (var node in update.Nodes ?? [])
             {
@@ -107,6 +108,9 @@ internal sealed class MainWindow : Window
             if (update.Account is null) screen = "home";
             if (update.ConnectedServer.HasValue) selected = update.ConnectedServer;
             if (!busy && update.Account is null && update.Message is null) return;
+            if (!busy && screen is "settings" or "split" or "author" &&
+                previous.Account == update.Account && previous.Subscription == update.Subscription &&
+                previous.Stage == update.Stage && previous.Message == update.Message) return;
             Draw();
         });
         timer.Tick += async (_, _) =>
@@ -300,7 +304,7 @@ internal sealed class MainWindow : Window
         VpnStage.Connecting or VpnStage.Reconnecting => ("Подключение…", P.Accent),
         VpnStage.Disconnecting => ("Отключение…", P.Accent),
         VpnStage.Error or VpnStage.ServerUnavailable => ("Нет связи", P.Warn),
-        _ => ("Не защищено", P.Muted),
+        _ => ("Не защищено", P.ErrorText),
     };
 
     private Control StatusPill()
@@ -309,7 +313,7 @@ internal sealed class MainWindow : Window
         return new Border
         {
             Margin = new Thickness(6, 0, 0, 0), Padding = new Thickness(8, 3), CornerRadius = new CornerRadius(4),
-            Background = B(view.Stage == VpnStage.Connected ? P.GoodSoft : P.AccentSoft), VerticalAlignment = VerticalAlignment.Center,
+            Background = B(view.Stage == VpnStage.Connected ? P.GoodSoft : IsConnecting ? P.AccentSoft : P.ErrorSoft), VerticalAlignment = VerticalAlignment.Center,
             Child = new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 6,
@@ -384,7 +388,8 @@ internal sealed class MainWindow : Window
             var ink = B(current ? P.Accent : P.Muted);
             var label = Label(title, 14, ink, current);
             label.TextWrapping = TextWrapping.NoWrap;
-            var tab = Button(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9,
+            label.VerticalAlignment = VerticalAlignment.Center;
+            var tab = Button(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, VerticalAlignment = VerticalAlignment.Center,
                 Children = { Glyph(icon, ink, 15), label } }, () =>
             {
                 screen = key; Draw();
@@ -392,6 +397,7 @@ internal sealed class MainWindow : Window
             });
             tab.HorizontalAlignment = HorizontalAlignment.Left;
             tab.VerticalAlignment = VerticalAlignment.Stretch;
+            tab.VerticalContentAlignment = VerticalAlignment.Center;
             tab.Padding = new Thickness(12, 0);
             tab.Background = Brushes.Transparent;
             tab.BorderBrush = current ? B(P.Accent) : Brushes.Transparent;
@@ -553,9 +559,10 @@ internal sealed class MainWindow : Window
             var ink = !CanToggle ? B(P.Light && primary ? P.Good : P.Muted) : primary ? B(P.PrimaryInk) : B(P.Text);
             var powerLabel = new StackPanel
             {
-                Orientation = Orientation.Horizontal, Spacing = 8,
-                Children = { Glyph(PowerPath, primary ? ink : B(P.Warn), 15), Label(action, 15, ink, true) },
+                Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center,
+                Children = { Glyph(PowerPath, primary ? ink : B(P.Warn), 17), Label(action, 15, ink, true) },
             };
+            ((TextBlock)powerLabel.Children[1]).VerticalAlignment = VerticalAlignment.Center;
             if (RetryPending) ((TextBlock)powerLabel.Children[1]).Text = action = "Повторить сейчас";
             var power = Button(powerLabel, ToggleConnectionAsync, primary);
             power.MinHeight = 48;
@@ -669,9 +676,9 @@ internal sealed class MainWindow : Window
             var online = nodes.Count(node => node.Status == "online");
             var count = new Border
             {
-                Padding = new Thickness(7, 2), CornerRadius = new CornerRadius(4), Background = B(P.AccentSoft),
+                Padding = new Thickness(7, 2), CornerRadius = new CornerRadius(2), Background = B(P.GoodSoft),
                 VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left,
-                Child = Tech($"{online}/{nodes.Count} онлайн", 10, B(P.Accent), true),
+                Child = Tech($"{online}/{nodes.Count} онлайн", 10, B(P.Good), true),
             };
             Grid.SetColumn(count, 1);
             header.Children.Add(count);
@@ -919,11 +926,7 @@ internal sealed class MainWindow : Window
             else File.Delete(Path.Combine(Settings.Data, "resume"));
             SavePreferred(view.ConnectedServer);
         }));
-        var version = Tech($"L0reVPN {AppVersion}", 10, B(P.Muted));
-        var left = new Grid { RowDefinitions = new("*,Auto") };
-        left.Children.Add(new ScrollViewer { Content = preferences, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
-        Grid.SetRow(version, 1);
-        left.Children.Add(version);
+        var left = new ScrollViewer { Content = preferences, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
         var actions = new StackPanel { Spacing = 5 };
         actions.Children.Add(Label("Аккаунт", 24, B(P.Text), true));
@@ -1716,7 +1719,7 @@ internal sealed class MainWindow : Window
     private static Border Card(Control content, double padding = 22) => new()
     {
         Child = content, Background = B(P.Panel), BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(4), Padding = new Thickness(padding),
+        CornerRadius = new CornerRadius(2), Padding = new Thickness(padding),
     };
 
     /// <summary>The main connection surface.</summary>
