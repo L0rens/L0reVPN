@@ -42,7 +42,8 @@ public sealed class DesktopViewTests
         Assert.False(window.CanResize);
         Assert.Contains(window.GetLogicalDescendants().OfType<Border>(), border => border.Name == "WindowDragRegion");
         Assert.Equal(SystemDecorations.None, window.SystemDecorations);
-        Assert.Contains(window.GetLogicalDescendants().OfType<Image>(), image => image.Name == "TaiMascot" && image.Source is not null);
+        Assert.Contains(window.GetLogicalDescendants().OfType<CipherMark>(), mark => mark.Name == "CipherIdentity");
+        Assert.DoesNotContain(window.GetLogicalDescendants().OfType<Image>(), image => image.Name == "TaiMascot");
         var fields = window.GetLogicalDescendants().OfType<TextBox>().ToList();
         Assert.Contains(fields, field => field.Watermark == "Логин");
         Assert.Contains(fields, field => field.PasswordChar != '\0');
@@ -54,12 +55,13 @@ public sealed class DesktopViewTests
     }
 
     [AvaloniaFact]
-    public void OffersAThemeSwitchInTheTitleBar()
+    public void UsesDarkOnlyChromeAndPreservesCountryLabels()
     {
         using var http = new HttpClient();
         var window = new MainWindow(new VpnController(new MemorySecrets(), new NoBroker(), http));
         var names = window.GetLogicalDescendants().OfType<Button>().Select(AutomationProperties.GetName).ToList();
-        Assert.Contains(names, name => name is "Светлая тема" or "Тёмная тема");
+        Assert.DoesNotContain(names, name => name is "Светлая тема" or "Тёмная тема");
+        Assert.Equal(Avalonia.Styling.ThemeVariant.Dark, window.RequestedThemeVariant);
         Assert.Equal("Германия", Countries.Name("Germany"));
         Assert.Equal("DE", Countries.Code("Germany"));
         Assert.Equal("АТ", Countries.Code("Атлантида"));
