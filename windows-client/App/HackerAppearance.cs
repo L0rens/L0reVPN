@@ -2,6 +2,9 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using System.Runtime.InteropServices;
 using Avalonia.Threading;
 using LoreVpn.Core;
 
@@ -31,6 +34,7 @@ internal static class HackerAppearance
 
 internal sealed class AccentWheel : Control
 {
+    private static readonly Lazy<WriteableBitmap> WheelImage = new(CreateWheel);
     public event Action<Color>? Picked;
     private double hue = 150;
     private double saturation = 1;
@@ -63,19 +67,37 @@ internal sealed class AccentWheel : Control
         var center = new Point(Bounds.Width / 2, Bounds.Height / 2);
         var radius = Math.Min(Bounds.Width, Bounds.Height) / 2 - 9;
         if (radius <= 0) return;
-        for (var i = 0; i < 180; i++)
-        {
-            var a = i * Math.PI / 90;
-            for (var j = 0; j < 12; j++)
-            {
-                var r = radius * j / 12;
-                var pen = new Pen(new SolidColorBrush(Hue(i * 2, (j + .5) / 12)), Math.Max(2, r * Math.PI / 90 + 1));
-                context.DrawLine(pen, At(center, r, a), At(center, radius * (j + 1) / 12, a));
-            }
-        }
+        var image = WheelImage.Value;
+        context.DrawImage(image, new Rect(image.Size),
+            new Rect(center.X-radius,center.Y-radius,radius*2,radius*2));
         var mark = At(center, radius * saturation, hue * Math.PI / 180);
         context.DrawEllipse(null, new Pen(Brushes.Black, 4), mark, 6, 6);
         context.DrawEllipse(null, new Pen(Brushes.White, 2), mark, 6, 6);
+    }
+    private static WriteableBitmap CreateWheel()
+    {
+        const int size = 320;
+        var image = new WriteableBitmap(new PixelSize(size,size),new Vector(96,96),PixelFormat.Bgra8888,AlphaFormat.Premul);
+        using var buffer = image.Lock();
+        var row = new byte[size*4];
+        var radius = size/2.0;
+        for (int y=0;y<size;y++)
+        {
+            for (int x=0;x<size;x++)
+            {
+                var dx=x+.5-radius; var dy=y+.5-radius;
+                var distance=Math.Sqrt(dx*dx+dy*dy);
+                var alpha=Math.Clamp(radius-distance,0,1);
+                var color=Hue(Math.Atan2(dy,dx)*180/Math.PI,Math.Clamp(distance/radius,0,1));
+                var i=x*4;
+                row[i]=(byte)(color.B*alpha);
+                row[i+1]=(byte)(color.G*alpha);
+                row[i+2]=(byte)(color.R*alpha);
+                row[i+3]=(byte)(255*alpha);
+            }
+            Marshal.Copy(row,0,IntPtr.Add(buffer.Address,y*buffer.RowBytes),row.Length);
+        }
+        return image;
     }
     private void Pick(Point p)
     {
