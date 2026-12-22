@@ -276,14 +276,21 @@ public sealed class DesktopViewTests
     }
 
     [AvaloniaFact]
-    public void AccountIdentityUsesTheTitleBarMarkAndFollowsAccent()
+    public void AccountEyeAndCountryShieldsFollowAccent()
     {
         foreach (var color in new[] { Color.Parse("#9DFB68"), Color.Parse("#DB175A"), Color.Parse("#53D1FF") })
         {
             var seal = new IdentitySeal(color);
-            Assert.Equal("[/]", seal.Text);
-            Assert.Equal(color, Assert.IsAssignableFrom<ISolidColorBrush>(seal.Foreground).Color);
+            Assert.Equal(color, seal.Accent);
             Assert.False(seal.IsHitTestVisible);
+            Assert.Equal(112*54/2, IdentitySeal.ReadMask().Length);
+            foreach (var country in new[] { "FR", "RO", "LV", "FI", "JP" })
+            {
+                var badge = new CountrySeal(country,color);
+                Assert.Equal(country,badge.Code);
+                Assert.Equal(color,badge.Accent);
+                Assert.False(badge.IsHitTestVisible);
+            }
         }
     }
 
