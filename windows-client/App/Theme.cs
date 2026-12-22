@@ -3,8 +3,8 @@ using Avalonia.Styling;
 
 namespace LoreVpn.App;
 
-/// <summary>Colour roles of the desktop client. Both palettes share the lavender / mint identity of L0reVPN.</summary>
-internal sealed class Palette
+/// <summary>Colour roles of the desktop client. Dark terminal and daylight palettes with configurable accents.</summary>
+internal sealed record Palette
 {
     public required bool Light { get; init; }
     public required Color Bg { get; init; }
@@ -50,22 +50,45 @@ internal sealed class Palette
     public static readonly Palette Dark = new()
     {
         Light = false,
-        Bg = C("#13111B"), Bar = C("#17141F"), Panel = C("#1C1828"), PanelAlt = C("#221C30"),
-        Stroke = C("#2F2740"), StrokeStrong = C("#6E5A96"),
-        Text = C("#F6F0FC"), Muted = C("#A89CB9"),
-        Accent = C("#D9C5FF"), AccentSoft = C("#2E2540"), AccentStroke = C("#7862A3"),
-        Good = C("#9FE0B8"), GoodSoft = C("#1F3329"), GoodStroke = C("#4E9A71"),
+        Bg = C("#080C0E"), Bar = C("#0C1114"), Panel = C("#101619"), PanelAlt = C("#141D20"),
+        Stroke = C("#263438"), StrokeStrong = C("#4B6661"),
+        Text = C("#E1EBE6"), Muted = C("#91A49D"),
+        Accent = C("#42E8A0"), AccentSoft = C("#142B23"), AccentStroke = C("#326B55"),
+        Good = C("#42E8A0"), GoodSoft = C("#142B23"), GoodStroke = C("#326B55"),
         Warn = C("#F3C3A8"), WarnSoft = C("#3A2A26"),
         ErrorText = C("#FFD0DE"), ErrorSoft = C("#392632"), ErrorStroke = C("#614050"),
-        Primary = C("#B5E5C5"), PrimaryHover = C("#C8EFD5"), PrimaryPressed = C("#9ED7B2"), PrimaryInk = C("#121A16"),
-        Button = C("#262035"), ButtonHover = C("#2F2742"), ButtonPressed = C("#211B2E"),
-        Input = C("#15111F"), Track = C("#3A3049"),
-        HeroA = C("#2A2140"), HeroB = C("#1A1527"), HeroStroke = C("#3F3352"),
-        HaloIdle = [C("#46365C"), C("#2A2039"), C("#5E4E78")],
-        HaloBusy = [C("#433572"), C("#241D38"), C("#8F78C7")],
-        HaloGood = [C("#2E5345"), C("#1D2A27"), C("#5FAE84")],
+        Primary = C("#42E8A0"), PrimaryHover = C("#71F4B7"), PrimaryPressed = C("#2BBE82"), PrimaryInk = C("#081710"),
+        Button = C("#182124"), ButtonHover = C("#20302D"), ButtonPressed = C("#111B19"),
+        Input = C("#0A1012"), Track = C("#263438"),
+        HeroA = C("#10191A"), HeroB = C("#101619"), HeroStroke = C("#30463D"),
+        HaloIdle = [C("#233832"), C("#101619"), C("#49655D")],
+        HaloBusy = [C("#244738"), C("#101619"), C("#42E8A0")],
+        HaloGood = [C("#1A3F2E"), C("#101619"), C("#42E8A0")],
         HaloWarn = [C("#57382F"), C("#2B1F25"), C("#B9806A")],
     };
+
+    public Palette WithAccent(Color color)
+    {
+        static Color Mix(Color a, Color b, double t) => Color.FromRgb(
+            (byte)(a.R + (b.R - a.R) * t), (byte)(a.G + (b.G - a.G) * t),
+            (byte)(a.B + (b.B - a.B) * t));
+        static double Luminance(Color c)
+        {
+            static double Linear(byte v) { var s = v / 255.0; return s <= .04045 ? s / 12.92 : Math.Pow((s + .055) / 1.055, 2.4); }
+            return .2126 * Linear(c.R) + .7152 * Linear(c.G) + .0722 * Linear(c.B);
+        }
+        var accent = color;
+        for (var i = 0; i < 20 && (Math.Max(Luminance(accent), Luminance(Panel)) + .05) /
+            (Math.Min(Luminance(accent), Luminance(Panel)) + .05) < 4.5; i++)
+            accent = Mix(accent, Light ? Colors.Black : Colors.White, .12);
+        var ink = Luminance(accent) > .179 ? Colors.Black : Colors.White;
+        return this with {
+            Accent = accent, AccentSoft = Mix(Panel, accent, .10), AccentStroke = Mix(Panel, accent, .45),
+            Primary = accent, PrimaryHover = Mix(accent, Colors.White, .06),
+            PrimaryPressed = Mix(accent, Colors.Black, .10), PrimaryInk = ink,
+            HaloBusy = [Mix(Panel, accent, .24), Panel, accent],
+        };
+    }
 
     public static readonly Palette Day = new()
     {
