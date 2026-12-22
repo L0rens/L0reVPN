@@ -54,16 +54,16 @@ internal sealed record Palette
         Stroke = C("#2A3031"), StrokeStrong = C("#4E5A59"),
         Text = C("#F1F4F2"), Muted = C("#A5B0AE"),
         Accent = C("#9DFB68"), AccentSoft = C("#1C2A1C"), AccentStroke = C("#587A46"),
-        Good = C("#53EBA8"), GoodSoft = C("#172B23"), GoodStroke = C("#356B51"),
+        Good = C("#9DFB68"), GoodSoft = C("#1C2A1C"), GoodStroke = C("#587A46"),
         Warn = C("#F4BA78"), WarnSoft = C("#33271B"),
         ErrorText = C("#FF9CA5"), ErrorSoft = C("#301D22"), ErrorStroke = C("#684047"),
         Primary = C("#9DFB68"), PrimaryHover = C("#B5FF8C"), PrimaryPressed = C("#7FCB53"), PrimaryInk = C("#101A0E"),
         Button = C("#191E1F"), ButtonHover = C("#252D2B"), ButtonPressed = C("#151B19"),
         Input = C("#0D1011"), Track = C("#2A3031"),
-        HeroA = C("#101916"), HeroB = C("#121516"), HeroStroke = C("#3C5346"),
+        HeroA = C("#131815"), HeroB = C("#121516"), HeroStroke = C("#3C5346"),
         HaloIdle = [C("#24322A"), C("#121516"), C("#587A46")],
         HaloBusy = [C("#28412D"), C("#121516"), C("#9DFB68")],
-        HaloGood = [C("#1D392A"), C("#121516"), C("#53EBA8")],
+        HaloGood = [C("#24322A"), C("#121516"), C("#9DFB68")],
         HaloWarn = [C("#443224"), C("#281F19"), C("#F4BA78")],
     };
 
@@ -84,6 +84,9 @@ internal sealed record Palette
         var ink = Luminance(accent) > .179 ? Colors.Black : Colors.White;
         return this with {
             Accent = accent, AccentSoft = Mix(Panel, accent, .10), AccentStroke = Mix(Panel, accent, .45),
+            Good = accent, GoodSoft = Mix(Panel, accent, .10), GoodStroke = Mix(Panel, accent, .45),
+            HeroA = Mix(Panel, accent, .025), HeroStroke = Mix(Panel, accent, .25),
+            HaloGood = [Mix(Panel, accent, .24), Panel, accent],
             Primary = accent, PrimaryHover = Mix(accent, Colors.White, .06),
             PrimaryPressed = Mix(accent, Colors.Black, .10), PrimaryInk = ink,
             HaloBusy = [Mix(Panel, accent, .24), Panel, accent],
