@@ -1,5 +1,12 @@
 package io.lorevpn
 
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.compositeOver
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
@@ -94,9 +101,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val model: ClientModel = viewModel()
             val state by model.state.collectAsStateWithLifecycle()
-            MaterialTheme(colorScheme = clientPalette) {
+            TerminalTheme { accent, change, animate ->
                 Surface(Modifier.fillMaxSize()) {
-                    ClientScreen(state, model, ::connect) {
+                    ClientScreen(state, model, ::connect, accent, change, animate) {
                         if (Build.VERSION.SDK_INT >= 33 &&
                             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -113,15 +120,8 @@ class ClientModel(application: Application) : AndroidViewModel(application) {
     internal val state = controller.state
 }
 
-private val clientPalette = darkColorScheme(
-    primary = Color(0xFFB9D7AA), onPrimary = Color(0xFF192718),
-    background = Color(0xFF14121D), surface = Color(0xFF241F32),
-    surfaceVariant = Color(0xFF362C45), onSurface = Color(0xFFF4EDF7),
-    onSurfaceVariant = Color(0xFFC3BAD0), error = Color(0xFFFFB0BD),
-)
-
 @Composable
-private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Unit, notifications: () -> Unit) {
+private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Unit, accent: Color, change: (Color) -> Unit, animate: (Boolean) -> Unit, notifications: () -> Unit) {
     val controller = model.controller
     var screen by rememberSaveable { mutableStateOf("home") }
     var selectedDetails by rememberSaveable { mutableStateOf<String?>(null) }
@@ -133,7 +133,7 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
             controller.refreshQuietly()
         }
     }
-    BackHandler(enabled = screen in listOf("author", "split", "report")) { screen = "settings" }
+    BackHandler(enabled = screen != "home") { screen = if (screen == "settings") "home" else "settings" }
     if (legal != null) AlertDialog(
         onDismissRequest = { legal = null },
         title = { Text(legal.orEmpty()) },
@@ -157,27 +157,39 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 13.dp),
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Mono("[/]", accent, 22)
                     Text("L0reVPN", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
-                if (state.login != null) IconButton(onClick = { screen = if (screen == "settings") "home" else "settings" }) {
-                    Icon(Icons.Default.Settings, contentDescription = "Настройки")
+                if (state.login != null) TextButton(onClick = { screen = if (screen == "home") "settings" else "home" }) {
+                    if (screen == "home") Icon(Icons.Default.Settings, contentDescription = "Настройки") else Mono("← VPN", accent, 12)
                 }
             }
         },
     ) { padding ->
-        val content = Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp)
+        val motion = Motion.current
+        val enter = remember(screen) { Animatable(if (motion) 0f else 1f) }
+        LaunchedEffect(screen) { enter.animateTo(1f, tween(200)) }
+        val content = Modifier.fillMaxSize().padding(padding).imePadding().padding(horizontal = 14.dp)
+            .graphicsLayer { alpha = enter.value; translationY = 10.dp.toPx() * (1f - enter.value) }
         when {
             state.loading -> Box(content, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             state.login == null -> AuthScreen(content, state, controller)
             screen == "settings" -> LazyColumn(content, verticalArrangement = Arrangement.spacedBy(11.dp)) {
                 item {
                     Text("Настройки", style = MaterialTheme.typography.headlineMedium)
-                    Text(state.login, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Eye()
+                        Column(Modifier.weight(1f)) {
+                            Text(state.login, fontWeight = FontWeight.Bold)
+                            if (state.vip == "active") Mono("VIP " + (state.vipExpiry?.take(10) ?: "активен"))
+                        }
+                    }
                 }
+                item { Appearance(accent, change, animate) }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically) {
@@ -194,17 +206,15 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
                         Text(if (state.excludedApps == 0) "Раздельный туннель" else "Раздельный туннель · ${state.excludedApps}")
                     }
                 }
-                item { OutlinedButton(onClick = { controller.clearReportStatus(); screen = "report" }) { Text("Сообщить о проблеме") } }
                 item { OutlinedButton(onClick = { controller.devices(); screen = "devices" }) { Text("Устройства") } }
                 item { OutlinedButton(onClick = notifications) { Text("Уведомления") } }
                 item { TextButton(onClick = { screen = "author" }) { Text("От автора") } }
-                items(listOf("О приложении", "Условия использования", "Конфиденциальность", "Поддержка")) { item ->
+                items(listOf("О приложении", "Условия использования", "Конфиденциальность")) { item ->
                     TextButton(onClick = { legal = item }) { Text(item) }
                 }
                 item { OutlinedButton(onClick = { controller.logout() }) { Text("Выйти") } }
             }
             screen == "split" -> SplitTunnelScreen(content, state, controller) { screen = "settings" }
-            screen == "report" -> ReportScreen(content, state, controller) { screen = "settings" }
             screen == "author" -> {
                 val resources = LocalContext.current.resources
                 val paragraphs = androidx.compose.runtime.remember(resources) {
@@ -250,7 +260,9 @@ private fun AuthScreen(modifier: Modifier, state: VpnState, controller: VpnContr
     LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Spacer(Modifier.height(8.dp))
-            TaiHeader {
+            Column(Modifier.fillMaxWidth().padding(vertical = 18.dp)) {
+                Mono("[/]  L0reVPN  /  " + BuildConfig.VERSION_NAME)
+                Spacer(Modifier.height(12.dp))
                 Text("Вход в VPN", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             }
         }
@@ -277,25 +289,6 @@ private fun AuthScreen(modifier: Modifier, state: VpnState, controller: VpnContr
 private fun Input(value: String, onChange: (String) -> Unit, label: String, keyboard: KeyboardType) {
     OutlinedTextField(value, onChange, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard))
-}
-
-@Composable
-private fun TaiHeader(content: @Composable ColumnScope.() -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().background(
-            Brush.horizontalGradient(listOf(Color(0xFF30263C), Color(0xFF403449))),
-            RoundedCornerShape(18.dp),
-        ).padding(start = 16.dp, end = 5.dp, top = 7.dp, bottom = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp), content = content)
-        Image(
-            painter = painterResource(R.drawable.tai),
-            contentDescription = null,
-            modifier = Modifier.size(112.dp),
-        )
-    }
 }
 
 @Composable
@@ -333,12 +326,19 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
     }
     LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp),
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(Modifier.padding(21.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                    TaiHeader {
-                        Icon(if (connected) Icons.Default.CheckCircle else Icons.Default.Lock, null,
-                            tint = MaterialTheme.colorScheme.primary)
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val current = state.nodes.find { it.id == state.selected }
+                    NetworkMap(current, connected)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        current?.let { node ->
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Flag(node.country)
+                                Text(node.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                                Mono(node.ping?.let { "$it мс" } ?: "—")
+                            }
+                        }
                         Text(statusText, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                         Text(when (state.vip) {
                             "active" -> "VIP активен" + (state.vipExpiry?.let { " до " + it.take(10) } ?: "")
@@ -346,7 +346,7 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
                             "cancelled" -> "VIP отменён"
                             "suspended" -> "VIP приостановлен"
                             else -> "VIP ожидает активации"
-                        }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }, color = MaterialTheme.colorScheme.primary)
                         if (connected) state.connectedAt?.let { Text("С " + it.toString().substring(11, 16) + " UTC") }
                         state.retryAt?.let { RetryCountdown(it) }
                     }
@@ -364,6 +364,7 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Серверы", style = MaterialTheme.typography.titleLarge)
+                Mono("${state.nodes.count { it.status == "online" }}/${state.nodes.size} онлайн")
                 IconButton(onClick = { controller.refresh() }) { Icon(Icons.Default.Refresh, contentDescription = "Обновить серверы") }
             }
             if (state.nodes.isEmpty()) Text(if (state.vip == "active") "Доступных серверов пока нет." else "Обратитесь к администратору для активации VIP.")
@@ -375,16 +376,20 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
                     connect()
                 } else details(node.id)
             }, enabled = !inProgress, modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = if (node.id == state.selected) Color(0xFF343D38) else MaterialTheme.colorScheme.surface)) {
-                Row(Modifier.fillMaxWidth().padding(15.dp), horizontalArrangement = Arrangement.SpaceBetween,
+                colors = CardDefaults.cardColors(containerColor = if (node.id == state.selected) MaterialTheme.colorScheme.primary.copy(alpha = .09f).compositeOver(MaterialTheme.colorScheme.surface) else MaterialTheme.colorScheme.surface)) {
+                Row(Modifier.fillMaxWidth().border(1.dp, if (node.id == state.selected)
+                    MaterialTheme.colorScheme.primary.copy(alpha = .65f) else Color(0xff242c2c), RoundedCornerShape(8.dp))
+                    .padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
+                    Flag(node.country)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(node.name, fontWeight = FontWeight.SemiBold)
-                        Text(nodeDetails(node), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${node.city} · ${node.country} · ${node.connectedUsers ?: 0} польз.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                     if (node.id == state.selected) Icon(Icons.Default.CheckCircle, "Выбран", tint = MaterialTheme.colorScheme.primary)
                     else if (node.status != "online") Text("Недоступен", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else if (node.full) Text("Заполнен", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else Mono(node.ping?.let { "$it мс" } ?: "—")
                 }
             }
         }
@@ -440,27 +445,5 @@ private fun SplitTunnelScreen(modifier: Modifier, state: VpnState, controller: V
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ReportScreen(modifier: Modifier, state: VpnState, controller: VpnController, back: () -> Unit) {
-    var comment by rememberSaveable { mutableStateOf("") }
-    LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { TextButton(onClick = back) { Text("← Настройки") } }
-        item {
-            Text("Сообщить о проблеме", style = MaterialTheme.typography.headlineMedium)
-            Text("Отчёт уйдёт администратору в Telegram: состояние VPN, версия приложения, серверы и последние " +
-                "ошибки. Пароли, ключи и список приложений не отправляются.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        item {
-            OutlinedTextField(comment, { if (it.length <= 1000) comment = it }, Modifier.fillMaxWidth().height(140.dp),
-                label = { Text("Что случилось?") })
-        }
-        item {
-            Button(onClick = { controller.sendReport(comment) }, enabled = !state.reportBusy,
-                modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Отправить") }
-        }
-        state.reportStatus?.let { status -> item { Text(status) } }
     }
 }
