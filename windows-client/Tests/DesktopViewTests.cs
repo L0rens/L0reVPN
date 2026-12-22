@@ -34,10 +34,13 @@ public sealed class DesktopViewTests
         var window = new MainWindow(controller);
         Assert.Equal("L0reVPN", window.Title);
         Assert.Equal(1080, window.Width);
-        Assert.Equal(860, window.MinWidth);
+        Assert.Equal(window.Width, window.MinWidth);
+        Assert.Equal(window.Width, window.MaxWidth);
         Assert.Equal(680, window.Height);
-        Assert.Equal(570, window.MinHeight);
-        Assert.True(window.CanResize);
+        Assert.Equal(window.Height, window.MinHeight);
+        Assert.Equal(window.Height, window.MaxHeight);
+        Assert.False(window.CanResize);
+        Assert.Contains(window.GetLogicalDescendants().OfType<Border>(), border => border.Name == "WindowDragRegion");
         Assert.Equal(SystemDecorations.None, window.SystemDecorations);
         Assert.Contains(window.GetLogicalDescendants().OfType<Image>(), image => image.Name == "TaiMascot" && image.Source is not null);
         var fields = window.GetLogicalDescendants().OfType<TextBox>().ToList();
