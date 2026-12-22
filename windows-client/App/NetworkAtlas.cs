@@ -272,59 +272,19 @@ internal sealed class AtlasOverlay : Control
     }
 }
 
-/// <summary>Original hooded identity badge with filled metallic facets.</summary>
-internal sealed class IdentitySeal : Control
+/// <summary>Minimal identity mark shared with the desktop title bar; follows the current accent.</summary>
+internal sealed class IdentitySeal : TextBlock
 {
-    private readonly Color accent, surface;
-    private readonly bool motion;
-    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(40) };
-    private static readonly Stopwatch Clock = Stopwatch.StartNew();
-    private static readonly Geometry Hood = Geometry.Parse("M 50,5 L 78,21 94,70 76,84 50,96 24,84 6,70 22,21 Z");
-    private static readonly Geometry HoodLeft = Geometry.Parse("M 50,5 L 22,21 6,70 24,84 31,61 25,34 Z");
-    private static readonly Geometry HoodRight = Geometry.Parse("M 50,5 L 78,21 94,70 76,84 69,61 75,34 Z");
-    private static readonly Geometry Face = Geometry.Parse("M 50,23 L 70,34 72,50 65,67 50,82 35,67 28,50 30,34 Z");
-    private static readonly Geometry FaceShade = Geometry.Parse("M 50,23 L 70,34 72,50 65,67 50,82 54,58 50,46 Z");
-    private static readonly Geometry Eyes = Geometry.Parse("M 31,41 L 45,45 40,51 33,49 Z M 69,41 L 55,45 60,51 67,49 Z");
-    private static readonly Geometry Moustache = Geometry.Parse("M 50,56 L 44,57 34,55 39,62 46,63 50,60 54,63 61,62 66,55 56,57 Z");
-    private static readonly Geometry Chin = Geometry.Parse("M 46,68 L 54,68 50,77 Z");
-    public IdentitySeal(Color accent, Color surface, bool motion)
+    public IdentitySeal(Color accent)
     {
-        this.accent=accent;this.surface=surface;this.motion=motion;
-        IsHitTestVisible=false;ClipToBounds=true;
-        timer.Tick+=(_,_)=>{if(IsEffectivelyVisible&&TopLevel.GetTopLevel(this) is Window {IsVisible:true,WindowState:not WindowState.Minimized})InvalidateVisual();};
-        AttachedToVisualTree+=(_,_)=>{if(motion)timer.Start();};
-        DetachedFromVisualTree+=(_,_)=>timer.Stop();
-    }
-    public override void Render(DrawingContext dc)
-    {
-        base.Render(dc);
-        var s=Math.Min(Bounds.Width,Bounds.Height)/108;
-        if(s<=0)return;
-        var t=motion?Clock.Elapsed.TotalSeconds:0;
-        SolidColorBrush B(double a)=>new(Color.FromArgb((byte)(255*Math.Clamp(a,0,1)),accent.R,accent.G,accent.B));
-        SolidColorBrush C(string hex)=>new(Color.Parse(hex));
-        using var transform=dc.PushTransform(new Matrix(s,0,0,s,(Bounds.Width-100*s)/2,(Bounds.Height-100*s)/2));
-        dc.DrawEllipse(B(.04),new Pen(B(.22),.7),new Point(50,50),52,52);
-        for(int i=0;i<48;i++)
-        {
-            var a=i*Math.PI/24;var strength=.14+.65*Math.Pow((1+Math.Cos(a-t*.8))/2,6);
-            Point At(double r)=>new(50+Math.Cos(a)*r,50+Math.Sin(a)*r);
-            dc.DrawLine(new Pen(B(strength),1),At(48),At(i%4==0?52:50));
-        }
-        dc.DrawGeometry(C("#101519"),new Pen(B(.8),1.4),Hood);
-        dc.DrawGeometry(C("#29333A"),new Pen(B(.22),.6),HoodLeft);
-        dc.DrawGeometry(C("#1B252B"),new Pen(B(.22),.6),HoodRight);
-        dc.DrawGeometry(C("#050809"),null,Geometry.Parse("M 50,16 L 75,33 78,61 50,91 22,61 25,33 Z"));
-        dc.DrawGeometry(C("#DDE4E4"),new Pen(C("#687779"),.8),Face);
-        dc.DrawGeometry(C("#839296"),null,FaceShade);
-        dc.DrawGeometry(C("#111719"),null,Eyes);
-        dc.DrawGeometry(C("#182022"),null,Moustache);
-        dc.DrawGeometry(C("#172024"),null,Chin);
-        dc.DrawLine(new Pen(C("#647276"),1),new Point(50,43),new Point(46,54));
-        dc.DrawLine(new Pen(C("#EEF1EF"),1.1),new Point(46,54),new Point(52,54));
-        dc.DrawLine(new Pen(B(.8),1),new Point(33,47),new Point(40,47));
-        dc.DrawLine(new Pen(B(.8),1),new Point(60,47),new Point(67,47));
-        dc.DrawLine(new Pen(B(.55),1),new Point(22,21),new Point(50,5));
-        dc.DrawLine(new Pen(B(.42),1),new Point(50,5),new Point(78,21));
+        Text = "[/]";
+        FontFamily = new FontFamily("avares://LoreVpn/Fonts#JetBrains Mono");
+        FontSize = 36;
+        FontWeight = FontWeight.Bold;
+        Foreground = new SolidColorBrush(accent);
+        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center;
+        VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center;
+        TextAlignment = TextAlignment.Center;
+        IsHitTestVisible = false;
     }
 }
