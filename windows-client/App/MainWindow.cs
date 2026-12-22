@@ -57,6 +57,7 @@ internal sealed class MainWindow : Window
     private string? lastPage;
     private TrafficPanel? trafficPanel;
     private readonly TrafficHistory trafficHistory = new();
+    private readonly AtlasCamera atlasCamera = new();
 
     public MainWindow(VpnController controller)
     {
@@ -67,8 +68,8 @@ internal sealed class MainWindow : Window
         controller.LiveExclusions = OperatingSystem.IsWindows();
         address = Settings.Origin;
         Title = "L0reVPN";
-        Width = MinWidth = MaxWidth = 1080;
-        Height = MinHeight = MaxHeight = 680;
+        Width = MinWidth = MaxWidth = 1260;
+        Height = MinHeight = MaxHeight = 760;
         CanResize = false;
         SystemDecorations = SystemDecorations.None;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -422,10 +423,16 @@ internal sealed class MainWindow : Window
         if (selected is null || !nodes.Any(node => node.Id == selected))
             selected = nodes.FirstOrDefault(node => node.Status == "online")?.Id;
         var choice = nodes.FirstOrDefault(node => node.Id == selected);
-        var dashboard = new Grid { RowDefinitions = new("*,128"), ColumnDefinitions = new("62*,38*"), ColumnSpacing = 14, RowSpacing = 14 };
-        dashboard.Children.Add(ConnectionCard(choice));
+        var dashboard = new Grid { RowDefinitions = new("*,116"), ColumnDefinitions = new("59*,41*"), ColumnSpacing = 14, RowSpacing = 14 };
+        // Map uses the connected server, not a pending selection or the user's physical location.
+        var target = Connected && view.ConnectedServer is { } connected
+            ? nodes.FirstOrDefault(n => n.Id == connected) : choice;
+        dashboard.Children.Add(AtlasPanel(target, nodes));
+        var right = new Grid { RowDefinitions = new("Auto,*"), RowSpacing = 12 };
+        right.Children.Add(ConnectionCard(choice));
         var catalog = ServerCatalog(nodes, oldOffset);
-        Grid.SetColumn(catalog, 1); dashboard.Children.Add(catalog);
+        Grid.SetRow(catalog, 1); right.Children.Add(catalog);
+        Grid.SetColumn(right, 1); dashboard.Children.Add(right);
         var details = new Grid { ColumnDefinitions = new("*,*,2*"), ColumnSpacing = 14 };
         var ping = new StackPanel { Spacing = 6, Children = {
             Tech("01 / LATENCY", 11, B(P.Muted)),
@@ -445,6 +452,43 @@ internal sealed class MainWindow : Window
         Grid.SetColumn(trafficCard, 2); details.Children.Add(trafficCard);
         Grid.SetRow(details, 1); Grid.SetColumnSpan(details, 2); dashboard.Children.Add(details);
         return dashboard;
+    }
+
+    private Control AtlasPanel(VpnNode? target, IReadOnlyList<VpnNode> nodes)
+    {
+        var loc = AtlasData.Find(target);
+        var panel = new Grid { RowDefinitions = new("Auto,*,Auto"), RowSpacing = 12 };
+        var header = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 10 };
+        var heading = new StackPanel { Spacing = 3, Children = {
+            Tech("NETWORK / ATLAS", 11, B(P.Accent), true),
+            Label("Карта сети", 25, B(P.Text), true) } };
+        header.Children.Add(heading);
+        var phase = Connected ? "ACTIVE TUNNEL" : IsConnecting ? "HANDSHAKE" : "STANDBY";
+        var chip = StateChip(phase, Connected || IsConnecting ? P.Accent : P.Muted, Connected || IsConnecting ? P.AccentSoft : P.PanelAlt);
+        chip.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(chip, 1); header.Children.Add(chip);
+        panel.Children.Add(header);
+        var map = new NetworkAtlas(P, atlasCamera, target, nodes, view.Stage, HackerAppearance.Motion) { Name = "NetworkAtlas" };
+        var viewport = new Border { Background = B(P.Bg), BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1),
+            ClipToBounds = true, Child = map };
+        Grid.SetRow(viewport, 1); panel.Children.Add(viewport);
+        var info = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 10 };
+        var place = target is null ? "Узел не выбран" : string.IsNullOrWhiteSpace(target.City)
+            ? Countries.Name(target.Country) : $"{target.City} / {Countries.Name(target.Country)}";
+        var subtitle = target is null ? "Выбери сервер" : loc is null ? "Координаты города отсутствуют"
+            : Connected ? "Местоположение подключённого узла" : "Местоположение выбранного узла";
+        var description = new StackPanel { Spacing = 3, Children = {
+            Tech(subtitle, 10, B(P.Muted)),
+            Label(place, 18, B(P.Text), true) } };
+        info.Children.Add(description);
+        var coordinateText = loc is { } p ? FormattableString.Invariant($"{Math.Abs(p.Latitude):F2}° {(p.Latitude >= 0 ? "N" : "S")}   {Math.Abs(p.Longitude):F2}° {(p.Longitude >= 0 ? "E" : "W")}") : "—";
+        var coords = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Children = {
+            Tech("CITY / APPROX.", 10, B(P.Muted)),
+            Tech(coordinateText, 12, B(P.Accent), true) } };
+        Grid.SetColumn(coords, 1); info.Children.Add(coords);
+        Grid.SetRow(info, 2); panel.Children.Add(info);
+        ToolTip.SetTip(viewport, "Офлайн-карта Natural Earth. Координаты относятся к городу из каталога VPN, а не к точному адресу сервера или пользователя.");
+        return Hero(panel, 18);
     }
 
     private Control ConnectionCard(VpnNode? choice)
@@ -471,13 +515,13 @@ internal sealed class MainWindow : Window
             VpnStage.Error or VpnStage.ServerUnavailable => P.HaloWarn,
             _ => P.HaloIdle,
         };
-        var content = new Grid { RowDefinitions = new("*,Auto,Auto"), RowSpacing = 9 };
+        var content = new Grid { RowDefinitions = new("Auto,Auto,Auto"), RowSpacing = 8 };
         var connection = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 14 };
-        var portrait = new TunnelCore(view.Stage, P.Accent, P.Good, P.Warn, P.Muted, HackerAppearance.Motion) { Width = 198, Height = 198 };
+        var portrait = new TunnelCore(view.Stage, P.Accent, P.Good, P.Warn, P.Muted, HackerAppearance.Motion) { Width = 94, Height = 94 };
         portrait.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(portrait, 1);
         connection.Children.Add(portrait);
-        var summary = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        var summary = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         var chips = new WrapPanel { Orientation = Orientation.Horizontal };
         var vipChip = StateChip(active ? "VIP активен" : "Нет VIP", active ? P.Good : P.Warn, active ? P.GoodSoft : P.WarnSoft);
         vipChip.Margin = new Thickness(0, 0, 5, 4);
@@ -500,9 +544,9 @@ internal sealed class MainWindow : Window
             chips.Children.Add(splitChip);
         }
         summary.Children.Add(chips);
-        summary.Children.Add(Tech("01 / ТУННЕЛЬ", 11, B(P.Muted)));
-        var title = Label(heading, 30, B(statusColor), true);
-        title.LineHeight = 34;
+        
+        var title = Label(heading, 23, B(statusColor), true);
+        title.LineHeight = 27;
         title.Margin = new Thickness(0, 4, 0, 0);
         summary.Children.Add(title);
         if (choice is not null)
@@ -565,7 +609,7 @@ internal sealed class MainWindow : Window
             ((TextBlock)powerLabel.Children[1]).VerticalAlignment = VerticalAlignment.Center;
             if (RetryPending) ((TextBlock)powerLabel.Children[1]).Text = action = "Повторить сейчас";
             var power = Button(powerLabel, ToggleConnectionAsync, primary);
-            power.MinHeight = 48;
+            power.MinHeight = 44;
             AutomationProperties.SetName(power, action);
             power.IsEnabled = CanToggle;
             if (RetryPending)
@@ -602,7 +646,7 @@ internal sealed class MainWindow : Window
         }
         Grid.SetRow(footer, 2);
         content.Children.Add(footer);
-        return Hero(content, 20);
+        return Hero(content, 14);
     }
 
     private void UpdateRetry()
@@ -666,7 +710,7 @@ internal sealed class MainWindow : Window
 
     private Control ServerCatalog(IReadOnlyList<VpnNode> nodes, double oldOffset)
     {
-        var panel = new Grid { RowDefinitions = new("Auto,*"), RowSpacing = 16 };
+        var panel = new Grid { RowDefinitions = new("Auto,*"), RowSpacing = 8 };
         var header = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 8 };
         var title = Label("Серверы", 20, B(P.Text), true);
         title.VerticalAlignment = VerticalAlignment.Center;
@@ -720,7 +764,7 @@ internal sealed class MainWindow : Window
             Grid.SetRow(scroll, 1);
             panel.Children.Add(scroll);
         }
-        return Card(panel, 18);
+        return Card(panel, 14);
     }
 
     private Control ServerRow(VpnNode node)
@@ -788,8 +832,8 @@ internal sealed class MainWindow : Window
         });
         item.IsEnabled = !busy && !IsConnecting;
         item.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        item.MinHeight = 60;
-        item.Padding = new Thickness(12, 8);
+        item.MinHeight = 48;
+        item.Padding = new Thickness(10, 5);
         item.CornerRadius = new CornerRadius(4);
         item.Background = B(isSelected ? (live ? P.GoodSoft : P.AccentSoft) : P.PanelAlt);
         item.BorderBrush = B(isSelected ? (live ? P.GoodStroke : P.AccentStroke) : P.Stroke);
@@ -1352,14 +1396,9 @@ internal sealed class MainWindow : Window
             ? $"VIP до {until.ToLocalTime():dd.MM.yyyy}" : view.Subscription?.Active == true ? "VIP активен" : "Без VIP";
         var avatar = new Border
         {
-            Width = 46, Height = 46, CornerRadius = new CornerRadius(2), Background = B(P.AccentSoft),
+            Width = 80, Height = 80, CornerRadius = new CornerRadius(2), Background = B(P.Bg),
             BorderBrush = B(P.AccentStroke), BorderThickness = new Thickness(1),
-            Child = new TextBlock
-            {
-                Text = login.Length > 0 ? char.ToUpperInvariant(login[0]).ToString() : "?", FontWeight = FontWeight.SemiBold,
-                FontSize = 15, Foreground = B(P.Accent), HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-            },
+            Child = new IdentitySeal(P.Accent, P.Panel, HackerAppearance.Motion) { Name = "AccountSeal" },
         };
         var name = Tech(login, 18, B(P.Text), true);
         name.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -1367,9 +1406,9 @@ internal sealed class MainWindow : Window
         var text = new StackPanel
         {
             Spacing = 1, VerticalAlignment = VerticalAlignment.Center,
-            Children = { name, Label(vip, 11, B(view.Subscription?.Active == true ? P.Good : P.Muted)) },
+            Children = { name, Label(vip, 12, B(view.Subscription?.Active == true ? P.Accent : P.Muted), true) },
         };
-        var row = new Grid { ColumnDefinitions = new("Auto,*"), ColumnSpacing = 10, Margin = new Thickness(0, 2, 0, 4) };
+        var row = new Grid { ColumnDefinitions = new("Auto,*"), ColumnSpacing = 14, Margin = new Thickness(0, 6, 0, 12) };
         row.Children.Add(avatar);
         Grid.SetColumn(text, 1);
         row.Children.Add(text);
