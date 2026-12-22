@@ -442,7 +442,7 @@ internal sealed class MainWindow : Window
         details.Children.Add(Card(ping, 14));
         var availability = new StackPanel { Spacing = 6, Children = {
             Tech("02 / NODES", 11, B(P.Muted)),
-            Tech($"{nodes.Count(n => n.Status == "online")} / {nodes.Count}", 26, B(P.Text), true),
+            Tech($"{nodes.Count(n => n.Status == "online")} / {nodes.Count}", 26, B(P.Accent), true),
             Label("Доступные серверы", 12, B(P.Muted)) } };
         var onlineCard = Card(availability, 14);
         Grid.SetColumn(onlineCard, 1); details.Children.Add(onlineCard);
@@ -646,7 +646,7 @@ internal sealed class MainWindow : Window
         }
         Grid.SetRow(footer, 2);
         content.Children.Add(footer);
-        return Hero(content, 14);
+        return Hero(content, 12);
     }
 
     private void UpdateRetry()
@@ -752,7 +752,7 @@ internal sealed class MainWindow : Window
         }
         else
         {
-            var list = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, nodes.Count > 5 ? 10 : 0, 0) };
+            var list = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, nodes.Count > 3 ? 10 : 0, 0) };
             foreach (var node in nodes) list.Children.Add(ServerRow(node));
             var scroll = new ScrollViewer
             {
@@ -764,7 +764,7 @@ internal sealed class MainWindow : Window
             Grid.SetRow(scroll, 1);
             panel.Children.Add(scroll);
         }
-        return Card(panel, 14);
+        return Card(panel, 10);
     }
 
     private Control ServerRow(VpnNode node)
@@ -832,8 +832,8 @@ internal sealed class MainWindow : Window
         });
         item.IsEnabled = !busy && !IsConnecting;
         item.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        item.MinHeight = 48;
-        item.Padding = new Thickness(10, 5);
+        item.MinHeight = 42;
+        item.Padding = new Thickness(10, 3);
         item.CornerRadius = new CornerRadius(4);
         item.Background = B(isSelected ? (live ? P.GoodSoft : P.AccentSoft) : P.PanelAlt);
         item.BorderBrush = B(isSelected ? (live ? P.GoodStroke : P.AccentStroke) : P.Stroke);
