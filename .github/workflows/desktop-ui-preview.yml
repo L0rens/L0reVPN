@@ -24,6 +24,14 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       - run: dotnet test windows-client/Tests/LoreVpn.Tests.csproj -c Release
+        env:
+          LOREVPN_SCREENSHOTS: ${{ github.workspace }}/screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lorevpn-screenshots-${{ matrix.rid }}
+          path: screenshots/
+          if-no-files-found: error
+          retention-days: 7
       - run: dotnet publish windows-client/App/LoreVpn.App.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:VpnApiUrl=https://lorevpn.top/api -o preview
       - uses: actions/upload-artifact@v4
         with:

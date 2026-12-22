@@ -83,6 +83,20 @@ jobs:
           tar -czf L0reVPN-Linux-x64.tar.gz -C dist L0reVPN-Linux-x64
           ls -la L0reVPN-Linux-x64.tar.gz
 
+      - name: Publish versioned Linux package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          tag="linux-v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" L0reVPN-Linux-x64.tar.gz --clobber
+          else
+            gh release create "$tag" L0reVPN-Linux-x64.tar.gz --target "$GITHUB_SHA" --latest=false \
+              --title "L0reVPN Linux $VERSION (versioned)" \
+              --notes "Versioned Linux x64 package."
+          fi
+
       - name: Publish release linux-latest
         env:
           GH_TOKEN: ${{ github.token }}

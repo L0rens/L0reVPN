@@ -31,30 +31,19 @@ internal sealed class SignalTrace : Control
     }
 }
 
-internal sealed class TrafficPanel : Grid
+// The sampler belongs to the window, not the current visual tree. Redrawing a
+// server card or opening settings must not erase the tunnel's traffic history.
+internal sealed class TrafficHistory
 {
-    private readonly TextBlock rx, tx;
-    private readonly SignalTrace down, up;
     private readonly Queue<double> received = new(), sent = new();
     private string? adapter;
     private long previousRx, previousTx, previousTime;
-    public TrafficPanel(Color accent, Color text, Color muted, Color grid)
-    {
-        ColumnDefinitions = new("*,*"); ColumnSpacing = 16;
-        var mono = new FontFamily("avares://LoreVpn/Fonts#JetBrains Mono");
-        TextBlock Text(string value, double size, Color color) => new()
-        { Text = value, FontSize = size, FontFamily = mono, Foreground = new SolidColorBrush(color) };
-        rx = Text("—", 18, text); tx = Text("—", 18, text);
-        down = new SignalTrace([], accent, grid) { Height = 30 };
-        up = new SignalTrace([], accent, grid) { Height = 30 };
-        var first = new StackPanel { Spacing = 4, Children = { Text("RX / TUNNEL",10,muted), rx, down } };
-        var second = new StackPanel { Spacing = 4, Children = { Text("TX / TUNNEL",10,muted), tx, up } };
-        SetColumn(second,1); Children.Add(first); Children.Add(second);
-        ToolTip.SetTip(this,"Счётчики интерфейса l0revpn. Если интерфейс недоступен, скорость не отображается.");
-    }
-    private void Reset()
-    { adapter = null; previousTime = 0; rx.Text = tx.Text = "—"; received.Clear(); sent.Clear(); down.Set([]); up.Set([]); }
-    private static string Format(double bytes) => bytes >= 125000 ? $"{bytes*8/1000000:F2} Mb/s" : $"{bytes*8/1000:F1} kb/s";
+    public double? Rx { get; private set; }
+    public double? Tx { get; private set; }
+    public double[] Received => received.ToArray();
+    public double[] Sent => sent.ToArray();
+    public void Reset()
+    { adapter = null; previousTime = 0; Rx = Tx = null; received.Clear(); sent.Clear(); }
     public void Sample(bool connected)
     {
         if (!connected) { Reset(); return; }
@@ -72,18 +61,44 @@ internal sealed class TrafficPanel : Grid
                 var elapsed = (now-previousTime)/(double)Stopwatch.Frequency;
                 if (elapsed > 0 && elapsed < 10)
                 {
-                    var r = (stats.BytesReceived-previousRx)/elapsed;
-                    var s = (stats.BytesSent-previousTx)/elapsed;
-                    rx.Text = Format(r); tx.Text = Format(s);
-                    received.Enqueue(r); sent.Enqueue(s);
+                    Rx = (stats.BytesReceived-previousRx)/elapsed;
+                    Tx = (stats.BytesSent-previousTx)/elapsed;
+                    received.Enqueue(Rx.Value); sent.Enqueue(Tx.Value);
                     while (received.Count > 40) received.Dequeue();
                     while (sent.Count > 40) sent.Dequeue();
-                    down.Set(received.ToArray()); up.Set(sent.ToArray());
                 }
+                else Reset();
             }
             adapter = nic.Id; previousRx = stats.BytesReceived; previousTx = stats.BytesSent; previousTime = now;
         }
         catch (Exception e) when (e is NetworkInformationException or PlatformNotSupportedException or InvalidOperationException) { Reset(); }
+    }
+}
+
+internal sealed class TrafficPanel : Grid
+{
+    private readonly TextBlock rx, tx;
+    private readonly SignalTrace down, up;
+    public TrafficPanel(Color accent, Color text, Color muted, Color grid)
+    {
+        ColumnDefinitions = new("*,*"); ColumnSpacing = 18;
+        var mono = new FontFamily("avares://LoreVpn/Fonts#JetBrains Mono");
+        TextBlock Text(string value, double size, Color color) => new()
+        { Text = value, FontSize = size, FontFamily = mono, Foreground = new SolidColorBrush(color) };
+        rx = Text("—", 22, text); tx = Text("—", 22, text);
+        down = new SignalTrace([], accent, grid) { Height = 32 };
+        up = new SignalTrace([], accent, grid) { Height = 32 };
+        var first = new StackPanel { Spacing = 6, Children = { Text("03 / RX",11,muted), rx, down } };
+        var second = new StackPanel { Spacing = 6, Children = { Text("04 / TX",11,muted), tx, up } };
+        SetColumn(second,1); Children.Add(first); Children.Add(second);
+        ToolTip.SetTip(this,"Реальная скорость интерфейса l0revpn. Если интерфейс недоступен, данные не отображаются.");
+    }
+    private static string Format(double bytes) => bytes >= 125000 ? $"{bytes*8/1000000:F2} Mb/s" : $"{bytes*8/1000:F1} kb/s";
+    public void Refresh(TrafficHistory history)
+    {
+        rx.Text = history.Rx is { } r ? Format(r) : "—";
+        tx.Text = history.Tx is { } t ? Format(t) : "—";
+        down.Set(history.Received); up.Set(history.Sent);
     }
 }
 
@@ -93,14 +108,18 @@ internal static class PageMotion
     {
         var clock = Stopwatch.StartNew();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-        control.Opacity = .35;
+        var offset = new TranslateTransform(0, 9);
+        control.RenderTransform = offset;
+        control.Opacity = .22;
         timer.Tick += (_,_) =>
         {
-            var progress = Math.Min(1,clock.Elapsed.TotalMilliseconds/180);
-            control.Opacity = 1-.65*Math.Pow(1-progress,3);
+            var progress = Math.Min(1,clock.Elapsed.TotalMilliseconds/260);
+            var remaining = Math.Pow(1-progress,3);
+            control.Opacity = 1-.78*remaining;
+            offset.Y = 9*remaining;
             if (progress >= 1) timer.Stop();
         };
-        control.DetachedFromVisualTree += (_,_) => { timer.Stop(); control.Opacity = 1; };
+        control.DetachedFromVisualTree += (_,_) => { timer.Stop(); control.Opacity = 1; offset.Y = 0; };
         timer.Start();
     }
     public static void BindButton(Button button)
@@ -117,10 +136,10 @@ internal static class PageMotion
             if (Math.Abs(next-target)<.001) { next=target; timer.Stop(); }
             scale.ScaleX = scale.ScaleY = next;
         };
-        button.PointerEntered += (_,_) => Move(1.012);
+        button.PointerEntered += (_,_) => Move(1.006);
         button.PointerExited += (_,_) => Move(1);
         button.PointerPressed += (_,_) => Move(.975);
-        button.PointerReleased += (_,_) => Move(button.IsPointerOver ? 1.012 : 1);
+        button.PointerReleased += (_,_) => Move(button.IsPointerOver ? 1.006 : 1);
         button.DetachedFromVisualTree += (_,_) => timer.Stop();
     }
 }

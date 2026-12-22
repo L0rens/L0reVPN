@@ -4,6 +4,8 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.LogicalTree;
+using Avalonia.Media;
+using System.Reflection;
 using Avalonia.Themes.Fluent;
 using LoreVpn.App;
 using LoreVpn.Core;
@@ -16,7 +18,9 @@ namespace LoreVpn.Tests;
 public static class DesktopTestApp
 {
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<TestTheme>()
-        .UseHeadless(new AvaloniaHeadlessPlatformOptions());
+        .UseSkia()
+        .With(new FontManagerOptions { DefaultFamilyName = "avares://LoreVpn/Fonts#Open Sans" })
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
 
     public sealed class TestTheme : Application
     {
@@ -42,7 +46,8 @@ public sealed class DesktopViewTests
         Assert.False(window.CanResize);
         Assert.Contains(window.GetLogicalDescendants().OfType<Border>(), border => border.Name == "WindowDragRegion");
         Assert.Equal(SystemDecorations.None, window.SystemDecorations);
-        Assert.Contains(window.GetLogicalDescendants().OfType<Image>(), image => image.Name == "TaiMascot" && image.Source is not null);
+        Assert.Contains(window.GetLogicalDescendants().OfType<CipherMark>(), mark => mark.Name == "CipherIdentity");
+        Assert.DoesNotContain(window.GetLogicalDescendants().OfType<Image>(), image => image.Name == "TaiMascot");
         var fields = window.GetLogicalDescendants().OfType<TextBox>().ToList();
         Assert.Contains(fields, field => field.Watermark == "Логин");
         Assert.Contains(fields, field => field.PasswordChar != '\0');
@@ -54,12 +59,13 @@ public sealed class DesktopViewTests
     }
 
     [AvaloniaFact]
-    public void OffersAThemeSwitchInTheTitleBar()
+    public void UsesDarkOnlyChromeAndPreservesCountryLabels()
     {
         using var http = new HttpClient();
         var window = new MainWindow(new VpnController(new MemorySecrets(), new NoBroker(), http));
         var names = window.GetLogicalDescendants().OfType<Button>().Select(AutomationProperties.GetName).ToList();
-        Assert.Contains(names, name => name is "Светлая тема" or "Тёмная тема");
+        Assert.DoesNotContain(names, name => name is "Светлая тема" or "Тёмная тема");
+        Assert.Equal(Avalonia.Styling.ThemeVariant.Dark, window.RequestedThemeVariant);
         Assert.Equal("Германия", Countries.Name("Germany"));
         Assert.Equal("DE", Countries.Code("Germany"));
         Assert.Equal("АТ", Countries.Code("Атлантида"));
@@ -76,6 +82,53 @@ public sealed class DesktopViewTests
         Assert.Contains(controls.OfType<TextBlock>(), block => block.Text == "— Emptyroom");
         Assert.Contains(controls.OfType<TextBlock>(), block => block.Text?.Contains("Я сделал L0reVPN") == true);
         Assert.Contains(controls.OfType<Button>(), button => Equals("← Настройки", button.Content));
+    }
+
+    [AvaloniaFact]
+    public async Task WorkspaceRendersDashboardAndSettingsWithoutLegacyControls()
+    {
+        using var http = new HttpClient();
+        var window = new MainWindow(new VpnController(new MemorySecrets(), new NoBroker(), http));
+        var nodes = Enumerable.Range(1, 3).Select(i => new VpnNode(Guid.NewGuid(),
+            $"demo-FR-Paris-0{i}", "France", "Paris", "online", i, "amneziawg") { PingMs = 30+i*4 }).ToArray();
+        var now = DateTimeOffset.UtcNow;
+        var view = new ClientView(new Account(Guid.NewGuid(), "demo"), new VpnSubscription("active", now.AddDays(180), now.AddDays(-30)),
+            nodes, VpnStage.Disconnected);
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(MainWindow).GetField("view", flags)!.SetValue(window, view);
+        var directory = Environment.GetEnvironmentVariable("LOREVPN_SCREENSHOTS");
+        foreach (var page in new[] { "home", "settings" })
+        {
+            typeof(MainWindow).GetField("screen", flags)!.SetValue(window, page);
+            typeof(MainWindow).GetMethod("Draw", flags)!.Invoke(window, null);
+            var content = (Control)window.Content!;
+            var labels = content.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
+            Assert.Contains("Подключение", labels);
+            Assert.Contains("Настройки", labels);
+            Assert.DoesNotContain("Светлая", labels);
+            Assert.DoesNotContain("Сообщить о проблеме", labels);
+            Assert.DoesNotContain("Помощь и данные", labels);
+            if (page == "home") Assert.Contains("VPN отключён", labels);
+            else Assert.Contains(content.GetLogicalDescendants().OfType<AccentWheel>(), _ => true);
+            // Do not open the live MainWindow: its Opened handler starts account
+            // restore and the privileged tunnel broker. Render the real controls
+            // in a passive host using the synthetic data above instead.
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+                window.Content = null;
+                var host = new Window { Width = 1080, Height = 680, SystemDecorations = SystemDecorations.None,
+                    RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark, Content = content };
+                host.Show();
+                await Task.Delay(350);
+                using var frame = host.CaptureRenderedFrame();
+                Assert.NotNull(frame);
+                frame!.Save(Path.Combine(directory, page + ".png"));
+                host.Content = null;
+                host.Close();
+                window.Content = content;
+            }
+        }
     }
 
     [Fact]
