@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- The desktop title-bar mark [/], centered inside the adaptive icon safe zone. -->
+    <path
+        android:fillColor="#9DFB68"
+        android:pathData="M30,36 H42 V40.5 H34.5 V67.5 H42 V72 H30 Z M59.8,36 H65 L48.2,72 H43 Z M66,36 H78 V72 H66 V67.5 H73.5 V40.5 H66 Z" />
+</vector>
