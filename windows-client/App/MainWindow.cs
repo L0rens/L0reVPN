@@ -1443,7 +1443,7 @@ internal sealed class MainWindow : Window
         {
             Width = 100, Height = 100, CornerRadius = new CornerRadius(2), Background = B(P.Bg),
             BorderBrush = B(P.AccentStroke), BorderThickness = new Thickness(1),
-            Child = new IdentitySeal(P.Accent, P.Panel, HackerAppearance.Motion) { Name = "AccountSeal" },
+            Child = new IdentitySeal(P.Accent) { Name = "AccountSeal" },
         };
         var name = Tech(login, 18, B(P.Text), true);
         name.TextTrimming = TextTrimming.CharacterEllipsis;
