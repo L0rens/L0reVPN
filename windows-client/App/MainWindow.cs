@@ -426,6 +426,8 @@ internal sealed class MainWindow : Window
                 tab.CornerRadius = new CornerRadius(0);
                 tab.Resources["ButtonBackgroundPointerOver"] = B(P.AccentSoft);
                 tab.Resources["ButtonBackgroundPressed"] = B(P.PanelAlt);
+                tab.Name = "WorkspaceTab_" + target;
+                tab.IsEnabled = true;
                 AutomationProperties.SetName(tab, title);
                 Grid.SetColumn(tab, i); tabs.Children.Add(tab);
                 workspaceButtons[target] = (tab, label, glyph);
@@ -447,13 +449,16 @@ internal sealed class MainWindow : Window
             var active = TabIndex(target) == index;
             elements.Text.Foreground = B(active ? P.Accent : P.Muted);
             elements.Icon.Foreground = B(active ? P.Accent : P.Muted);
+            // The workspace is persistent and may have been created during account
+            // restore while busy was true. Navigation is local and stays enabled.
+            elements.Button.IsEnabled = true;
             elements.Button.Background = active ? B(P.AccentSoft) : Brushes.Transparent;
         }
         var animate = lastPage is not null && lastPage != "auth" && key != lastPage && HackerAppearance.Motion;
         var positions = new[] { 0d, 170d, 330d };
         var widths = new[] { 170d, 160d, 230d };
         tabTrack!.Select(positions[index], widths[index], animate);
-        pageDeck!.ShowPage(page, animate, index >= TabIndex(lastPage));
+        pageDeck!.ShowPage(page, animate);
         workspaceState!.Text = view.Stage.ToString().ToUpperInvariant();
         workspaceState.Foreground = B(Connected ? P.Good : P.Muted);
         return workspace;
@@ -1743,7 +1748,7 @@ internal sealed class MainWindow : Window
             button.Resources["ButtonBorderBrushDisabled"] = B(P.GoodStroke);
             button.Resources["ButtonForegroundDisabled"] = B(P.Light ? P.Good : P.Muted);
         }
-        if (animate && HackerAppearance.Motion) PageMotion.BindButton(button);
+        // Keep the pointer target stationary. The Fluent template handles hover and press colours.
         button.Click += async (_, _) => await click();
         return button;
     }
