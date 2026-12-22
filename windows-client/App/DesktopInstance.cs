@@ -56,12 +56,21 @@ internal sealed class DesktopInstance : IDisposable
             {
                 using var server = new NamedPipeServerStream(channel, PipeDirection.In, 1,
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                await server.WaitForConnectionAsync(token).ConfigureAwait(false);
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                timeout.CancelAfter(1500);
-                if (await server.ReadAsync(message.AsMemory(), timeout.Token).ConfigureAwait(false) == 1
-                    && message[0] == 1 && !token.IsCancellationRequested)
-                    restore();
+                while (!token.IsCancellationRequested)
+                {
+                    await server.WaitForConnectionAsync(token).ConfigureAwait(false);
+                    bool show = false;
+                    try
+                    {
+                        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        timeout.CancelAfter(1500);
+                        show = await server.ReadAsync(message.AsMemory(), timeout.Token).ConfigureAwait(false) == 1
+                            && message[0] == 1;
+                    }
+                    finally { if (server.IsConnected) server.Disconnect(); }
+                    // Keep the Unix listening socket bound between activations.
+                    if (show && !token.IsCancellationRequested) restore();
+                }
             }
             catch (OperationCanceledException) { }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)

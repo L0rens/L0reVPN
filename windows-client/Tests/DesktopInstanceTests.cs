@@ -35,7 +35,7 @@ public sealed class DesktopInstanceTests
         string name = "L0reVPN.Tests." + Guid.NewGuid().ToString("N");
         var instances = await Task.WhenAll(Enumerable.Range(0, 8)
             .Select(_ => Task.Run(() => new DesktopInstance(name))));
-        try { Assert.Single(instances.Where(instance => instance.IsPrimary)); }
+        try { Assert.Single(instances, instance => instance.IsPrimary); }
         finally { foreach (var instance in instances) instance.Dispose(); }
     }
 }
