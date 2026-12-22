@@ -12,12 +12,23 @@ namespace LoreVpn.App;
 
 internal static class Program
 {
+    internal static DesktopInstance? Instance { get; private set; }
+
     [STAThread]
-    private static void Main(string[] args) =>
+    private static void Main(string[] args)
+    {
+        using var instance = new DesktopInstance();
+        if (!instance.IsPrimary)
+        {
+            instance.RequestOpen(args.Contains("--background"));
+            return;
+        }
+        Instance = instance;
         AppBuilder.Configure<LoreApp>()
             .UsePlatformDetect()
             .With(new FontManagerOptions { DefaultFamilyName = "avares://LoreVpn/Fonts#Open Sans" })
             .StartWithClassicDesktopLifetime(args);
+    }
 }
 
 internal sealed class LoreApp : Application
@@ -107,7 +118,16 @@ internal sealed class LoreApp : Application
             window.ShowStatusNotice(status.Stage);
         });
         desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-        if (desktop.Args?.Contains("--background") == true)
-            window.Opened += async (_, _) => await window.HideToTrayAsync();
+        window.Opened += OnFirstOpen;
+        async void OnFirstOpen(object? sender, EventArgs args)
+        {
+            window.Opened -= OnFirstOpen;
+            if (desktop.Args?.Contains("--background") == true)
+                await window.HideToTrayAsync();
+            Program.Instance?.Listen(() => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (!exiting) window.RestoreFromTray();
+            }));
+        }
     }
 }
