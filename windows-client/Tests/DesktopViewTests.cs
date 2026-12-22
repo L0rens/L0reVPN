@@ -207,7 +207,13 @@ public sealed class DesktopViewTests
                 Assert.Equal(target, screen.GetValue(window));
                 var labels = content.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
                 if (target == "settings") Assert.Contains("Аккаунт", labels);
-                if (target == "split") Assert.Contains("ОТКРЫТЫЕ ПРОГРАММЫ", labels);
+                if (target == "split")
+                {
+                    Assert.DoesNotContain("ОТКРЫТЫЕ ПРОГРАММЫ", labels);
+                    Assert.Contains(labels, t => t?.StartsWith("САЙТЫ / ") == true);
+                    Assert.Contains(content.GetLogicalDescendants().OfType<TextBox>(),
+                        field => field.Watermark == "Например, avito.ru");
+                }
                 if (target == "home") Assert.Contains("VPN отключён", labels);
             }
         }
