@@ -61,6 +61,9 @@ internal sealed class MainWindow : Window
     private bool allowClose;
     private bool tickRunning;
     private bool resume;
+    private readonly Dictionary<Guid, Queue<double>> latencyHistory = new();
+    private string? lastPage;
+    private TrafficPanel? trafficPanel;
 
     public MainWindow(VpnController controller)
     {
@@ -71,9 +74,9 @@ internal sealed class MainWindow : Window
         controller.LiveExclusions = OperatingSystem.IsWindows();
         address = Settings.Origin;
         Title = "L0reVPN";
-        Width = MinWidth = MaxWidth = 700;
-        Height = MinHeight = MaxHeight = 400;
-        CanResize = false;
+        Width = 1080; MinWidth = 860;
+        Height = 680; MinHeight = 570;
+        CanResize = true;
         SystemDecorations = SystemDecorations.None;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Grid.SetRow(body, 1);
@@ -91,12 +94,21 @@ internal sealed class MainWindow : Window
         countdown.Tick += (_, _) => UpdateSubscription();
         clock.Tick += (_, _) =>
         {
+            if (IsVisible && WindowState != WindowState.Minimized) trafficPanel?.Sample(Connected);
             UpdateSession();
             UpdateRetry();
         };
         controller.Changed += update => Dispatcher.UIThread.Post(() =>
         {
             view = update;
+            foreach (var node in update.Nodes ?? [])
+            {
+                if (node.PingMs is not { } ms || node.Status != "online") continue;
+                if (!latencyHistory.TryGetValue(node.Id, out var history))
+                    latencyHistory[node.Id] = history = new Queue<double>();
+                history.Enqueue(ms);
+                while (history.Count > 40) history.Dequeue();
+            }
             if (update.Account is null) screen = "home";
             if (update.ConnectedServer.HasValue) selected = update.ConnectedServer;
             if (!busy && update.Account is null && update.Message is null) return;
@@ -162,6 +174,7 @@ internal sealed class MainWindow : Window
         var light = choice == ThemeChoice.LightMode || choice == ThemeChoice.SystemMode &&
             Application.Current?.PlatformSettings?.GetColorValues().ThemeVariant == PlatformThemeVariant.Light;
         P = light ? Palette.Day : Palette.Dark;
+        if (HackerAppearance.LoadAccent() is { } accent) P = P.WithAccent(accent);
         RequestedThemeVariant = P.Variant;
         Draw();
     }
@@ -207,6 +220,7 @@ internal sealed class MainWindow : Window
     {
         timer.Stop();
         countdown.Stop();
+        clock.Stop();
         network?.Dispose();
         try { await controller.DisconnectAsync(lifetime.Token); }
         finally
@@ -230,6 +244,7 @@ internal sealed class MainWindow : Window
     {
         var offset = serverScroll?.Offset.Y ?? 0;
         serverScroll = null;
+        trafficPanel = null;
         subscriptionTrack = null;
         sessionText = null;
         retryText = null;
@@ -237,6 +252,7 @@ internal sealed class MainWindow : Window
         shell.Background = B(P.Bg);
         shell.BorderBrush = B(P.Stroke);
         frame.Children[0] = TopBar();
+        var page = view.Account is null ? "auth" : screen;
         body.Content = view.Account is null ? DrawAuth() : screen switch
         {
             "settings" => DrawSettings(),
@@ -244,6 +260,9 @@ internal sealed class MainWindow : Window
             "split" => DrawSplit(),
             _ => DrawHome(offset),
         };
+        if (page != lastPage && HackerAppearance.Motion && body.Content is Control next)
+            PageMotion.Enter(next);
+        lastPage = page;
         TrayMenuChanged?.Invoke();
     }
 
@@ -253,14 +272,10 @@ internal sealed class MainWindow : Window
         var drag = new Border { Background = Brushes.Transparent, Padding = new Thickness(12, 0) };
         var mark = new Border
         {
-            Width = 26, Height = 26, CornerRadius = new CornerRadius(8),
-            Background = new LinearGradientBrush
-            {
-                StartPoint = RelativePoint.TopLeft, EndPoint = RelativePoint.BottomRight,
-                GradientStops = { new GradientStop(P.Light ? Color.Parse("#8E6FE0") : Color.Parse("#E4D6FF"), 0),
-                    new GradientStop(P.Light ? Color.Parse("#6D4FC2") : Color.Parse("#B9A2F0"), 1) },
-            },
-            Child = Glyph(ShieldPath, B(P.Light ? Colors.White : Color.Parse("#151023")), 15),
+            Width = 26, Height = 26, CornerRadius = new CornerRadius(4),
+            Background = B(P.AccentSoft),
+            BorderBrush = B(P.AccentStroke), BorderThickness = new Thickness(1),
+            Child = Glyph(ShieldPath, B(P.Accent), 15),
         };
         var brand = new StackPanel
         {
@@ -323,7 +338,7 @@ internal sealed class MainWindow : Window
         var (text, color) = StageLook();
         return new Border
         {
-            Margin = new Thickness(6, 0, 0, 0), Padding = new Thickness(8, 3), CornerRadius = new CornerRadius(10),
+            Margin = new Thickness(6, 0, 0, 0), Padding = new Thickness(8, 3), CornerRadius = new CornerRadius(4),
             Background = B(view.Stage == VpnStage.Connected ? P.GoodSoft : P.AccentSoft), VerticalAlignment = VerticalAlignment.Center,
             Child = new StackPanel
             {
@@ -391,7 +406,41 @@ internal sealed class MainWindow : Window
         if (selected is null || !nodes.Any(node => node.Id == selected))
             selected = nodes.FirstOrDefault(node => node.Status == "online")?.Id;
         var choice = nodes.FirstOrDefault(node => node.Id == selected);
-        return Pair(ConnectionCard(choice), ServerCatalog(nodes, oldOffset));
+        var dashboard = new Grid { ColumnDefinitions = new("150,*,280"), ColumnSpacing = 12 };
+        var nav = new StackPanel { Spacing = 10 };
+        nav.Children.Add(Tech("WORKSPACE / 01", 11, B(P.Muted)));
+        nav.Children.Add(MenuItem(HomePath, "Главная", () => Task.CompletedTask));
+        nav.Children.Add(MenuItem(GearPath, "Настройки", () => { screen = "settings"; Draw(); return Task.CompletedTask; }));
+        nav.Children.Add(MenuItem(SplitPath, "Раздельный туннель", () => { screen = "split"; Draw(); return LoadRunningAsync(); }));
+        nav.Children.Add(new Border { Height = 1, Background = B(P.Stroke), Margin = new Thickness(0, 10) });
+        nav.Children.Add(Tech("CORE / SESSION", 10, B(P.Muted)));
+        nav.Children.Add(Tech(view.Stage.ToString().ToUpperInvariant(), 12, B(P.Accent), true));
+        nav.Children.Add(Tech(choice?.Protocol == "amneziawg" ? "AMNEZIAWG" : choice?.Protocol == "wireguard" ? "WIREGUARD" : "—", 11, B(P.Muted)));
+        nav.Children.Add(Tech($"CLIENT {AppVersion}", 10, B(P.Muted)));
+        dashboard.Children.Add(Card(nav, 14));
+        var main = new Grid { RowDefinitions = new("*,Auto,Auto"), RowSpacing = 10 };
+        main.Children.Add(ConnectionCard(choice));
+        var details = new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 10 };
+        var ping = new StackPanel { Spacing = 6, Children = {
+            Tech("LATENCY / MS", 10, B(P.Muted)),
+            Tech(choice?.PingMs is { } ms ? ms.ToString() : "—", 24, B(P.Accent), true) } };
+        if (choice is not null && latencyHistory.TryGetValue(choice.Id, out var history))
+            ping.Children.Add(new SignalTrace(history.ToArray(), P.Accent, P.Stroke) { Height = 32 });
+        var availability = new StackPanel { Spacing = 6, Children = {
+            Tech("NODES / ONLINE", 10, B(P.Muted)),
+            Tech($"{nodes.Count(n => n.Status == "online")}/{nodes.Count}", 26, B(P.Text), true) } };
+        details.Children.Add(Card(ping, 14));
+        var onlineCard = Card(availability, 14);
+        Grid.SetColumn(onlineCard, 1); details.Children.Add(onlineCard);
+        Grid.SetRow(details, 1); main.Children.Add(details);
+        trafficPanel = new TrafficPanel(P.Accent, P.Text, P.Muted, P.Stroke);
+        trafficPanel.Sample(Connected);
+        var trafficCard = Card(trafficPanel, 12);
+        Grid.SetRow(trafficCard, 2); main.Children.Add(trafficCard);
+        Grid.SetColumn(main, 1); dashboard.Children.Add(main);
+        var catalog = ServerCatalog(nodes, oldOffset);
+        Grid.SetColumn(catalog, 2); dashboard.Children.Add(catalog);
+        return dashboard;
     }
 
     private Control ConnectionCard(VpnNode? choice)
@@ -420,7 +469,7 @@ internal sealed class MainWindow : Window
         };
         var content = new Grid { RowDefinitions = new("*,Auto,Auto"), RowSpacing = 9 };
         var connection = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 4 };
-        var portrait = Portrait(150, 164, halo);
+        var portrait = new TunnelRadar(view.Stage, P.Accent, P.Good, P.Warn, P.Muted, HackerAppearance.Motion) { Width = 126, Height = 126 };
         portrait.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(portrait, 1);
         connection.Children.Add(portrait);
@@ -434,7 +483,7 @@ internal sealed class MainWindow : Window
         {
             var splitChip = new Border
             {
-                Background = B(P.AccentSoft), Padding = new Thickness(7, 3), CornerRadius = new CornerRadius(9),
+                Background = B(P.AccentSoft), Padding = new Thickness(7, 3), CornerRadius = new CornerRadius(4),
                 Child = new StackPanel
                 {
                     Orientation = Orientation.Horizontal, Spacing = 4,
@@ -447,7 +496,8 @@ internal sealed class MainWindow : Window
             chips.Children.Add(splitChip);
         }
         summary.Children.Add(chips);
-        var title = Label(heading, 19.5, B(statusColor), true);
+        summary.Children.Add(Tech("// TUNNEL STATUS", 11, B(P.Muted)));
+        var title = Tech(heading, 24, B(statusColor), true);
         title.LineHeight = 24;
         title.Margin = new Thickness(0, 4, 0, 0);
         summary.Children.Add(title);
@@ -585,7 +635,7 @@ internal sealed class MainWindow : Window
         figures.Children.Add(expiryText);
         return new Border
         {
-            Padding = new Thickness(10, 7), CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(10, 7), CornerRadius = new CornerRadius(4),
             BorderThickness = new Thickness(1), BorderBrush = B(P.Stroke), Background = B(P.Light ? P.PanelAlt : P.Bg),
             Child = new StackPanel { Spacing = 6, Children = { figures, bar } },
         };
@@ -621,7 +671,7 @@ internal sealed class MainWindow : Window
             var online = nodes.Count(node => node.Status == "online");
             var count = new Border
             {
-                Padding = new Thickness(7, 2), CornerRadius = new CornerRadius(8), Background = B(P.AccentSoft),
+                Padding = new Thickness(7, 2), CornerRadius = new CornerRadius(4), Background = B(P.AccentSoft),
                 VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left,
                 Child = Tech($"{online}/{nodes.Count} онлайн", 10, B(P.Accent), true),
             };
@@ -717,7 +767,7 @@ internal sealed class MainWindow : Window
         if (!online)
             return new Border
             {
-                Padding = new Thickness(8, 6), CornerRadius = new CornerRadius(10), Background = B(P.Panel),
+                Padding = new Thickness(8, 6), CornerRadius = new CornerRadius(4), Background = B(P.Panel),
                 BorderThickness = new Thickness(1), BorderBrush = B(P.Stroke), Child = row, MinHeight = 46,
             };
         var item = Button(row, async () =>
@@ -735,7 +785,7 @@ internal sealed class MainWindow : Window
         item.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         item.MinHeight = 46;
         item.Padding = new Thickness(8, 6);
-        item.CornerRadius = new CornerRadius(10);
+        item.CornerRadius = new CornerRadius(4);
         item.Background = B(isSelected ? (live ? P.GoodSoft : P.AccentSoft) : P.PanelAlt);
         item.BorderBrush = B(isSelected ? (live ? P.GoodStroke : P.AccentStroke) : P.Stroke);
         if (isSelected)
@@ -808,7 +858,7 @@ internal sealed class MainWindow : Window
 
     private static Border StateChip(string caption, Color color, Color fill) => new()
     {
-        Background = B(fill), Padding = new Thickness(8, 3), CornerRadius = new CornerRadius(9),
+        Background = B(fill), Padding = new Thickness(8, 3), CornerRadius = new CornerRadius(4),
         HorizontalAlignment = HorizontalAlignment.Left,
         Child = new StackPanel
         {
@@ -824,7 +874,7 @@ internal sealed class MainWindow : Window
     private static Border Feedback(string message) => new()
     {
         Background = B(P.ErrorSoft), BorderBrush = B(P.ErrorStroke), BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(8), Padding = new Thickness(9, 6), Child = Label(message, 11.5, B(P.ErrorText)),
+        CornerRadius = new CornerRadius(4), Padding = new Thickness(9, 6), Child = Label(message, 11.5, B(P.ErrorText)),
     };
 
     private const string ShieldPath = "M12 2 3 6v5c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V6l-9-4Zm-1.25 14.5-4-4 1.4-1.4 2.6 2.6 5-5 1.4 1.4-6.4 6.4Z";
@@ -861,7 +911,7 @@ internal sealed class MainWindow : Window
         button.Height = 28;
         button.MinHeight = 0;
         button.Padding = new Thickness(0);
-        button.CornerRadius = new CornerRadius(8);
+        button.CornerRadius = new CornerRadius(4);
         button.Background = Brushes.Transparent;
         button.BorderBrush = Brushes.Transparent;
         button.Resources["ButtonBorderBrushPointerOver"] = Brushes.Transparent;
@@ -876,6 +926,8 @@ internal sealed class MainWindow : Window
         preferences.Children.Add(Label("Настройки", 17, B(P.Text), true));
         preferences.Children.Add(Section("Оформление"));
         preferences.Children.Add(ThemeSelector());
+        preferences.Children.Add(MenuItem(GearPath, "Акцентный цвет", AccentDialog));
+        preferences.Children.Add(Switch("Анимации интерфейса", HackerAppearance.Motion, HackerAppearance.SaveMotion));
         preferences.Children.Add(Section("Подключение"));
         if (OperatingSystem.IsWindows())
             preferences.Children.Add(Switch("Запускать вместе с Windows", Settings.AutoStartEnabled(),
@@ -899,7 +951,7 @@ internal sealed class MainWindow : Window
         }));
         var version = Tech($"L0reVPN {AppVersion}", 10, B(P.Muted));
         var left = new Grid { RowDefinitions = new("*,Auto") };
-        left.Children.Add(preferences);
+        left.Children.Add(new ScrollViewer { Content = preferences, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         Grid.SetRow(version, 1);
         left.Children.Add(version);
 
@@ -1011,7 +1063,7 @@ internal sealed class MainWindow : Window
             empty.TextAlignment = TextAlignment.Center;
             chosenList = new Border
             {
-                CornerRadius = new CornerRadius(10), BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4), BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1),
                 Padding = new Thickness(14), Child = empty,
             };
         }
@@ -1054,7 +1106,7 @@ internal sealed class MainWindow : Window
             button.MinHeight = 30;
             button.Height = 30;
             button.Padding = new Thickness(0);
-            button.CornerRadius = new CornerRadius(9);
+            button.CornerRadius = new CornerRadius(4);
             AutomationProperties.SetName(button, name);
             ToolTip.SetTip(button, name);
             Grid.SetColumn(button, column);
@@ -1133,7 +1185,7 @@ internal sealed class MainWindow : Window
         button.Height = 26;
         button.MinHeight = 0;
         button.Padding = new Thickness(0);
-        button.CornerRadius = new CornerRadius(8);
+        button.CornerRadius = new CornerRadius(4);
         if (chosen)
         {
             button.Background = Brushes.Transparent;
@@ -1144,7 +1196,7 @@ internal sealed class MainWindow : Window
         row.Children.Add(button);
         return new Border
         {
-            Padding = new Thickness(7, 3), CornerRadius = new CornerRadius(9), Child = row,
+            Padding = new Thickness(7, 3), CornerRadius = new CornerRadius(4), Child = row,
             Background = B(chosen ? P.AccentSoft : P.PanelAlt), BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1),
         };
     }
@@ -1212,7 +1264,7 @@ internal sealed class MainWindow : Window
                 remove.Height = 22;
                 remove.MinHeight = 0;
                 remove.Padding = new Thickness(0);
-                remove.CornerRadius = new CornerRadius(11);
+                remove.CornerRadius = new CornerRadius(4);
                 remove.Background = Brushes.Transparent;
                 remove.BorderBrush = Brushes.Transparent;
                 AutomationProperties.SetName(remove, "Убрать " + entry);
@@ -1221,7 +1273,7 @@ internal sealed class MainWindow : Window
                 text.TextWrapping = TextWrapping.NoWrap;
                 chips.Children.Add(new Border
                 {
-                    Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(10, 3, 3, 3), CornerRadius = new CornerRadius(14),
+                    Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(10, 3, 3, 3), CornerRadius = new CornerRadius(4),
                     Background = B(P.AccentSoft), BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1),
                     Child = new StackPanel
                     {
@@ -1299,7 +1351,7 @@ internal sealed class MainWindow : Window
             });
             option.MinHeight = 28;
             option.Padding = new Thickness(10, 3);
-            option.CornerRadius = new CornerRadius(8);
+            option.CornerRadius = new CornerRadius(4);
             option.Background = selected ? B(P.Panel) : Brushes.Transparent;
             option.BorderBrush = selected ? B(P.AccentStroke) : Brushes.Transparent;
             option.HorizontalAlignment = HorizontalAlignment.Left;
@@ -1308,7 +1360,7 @@ internal sealed class MainWindow : Window
         }
         return new Border
         {
-            Padding = new Thickness(3), CornerRadius = new CornerRadius(11), Background = B(P.Light ? P.PanelAlt : P.Bg),
+            Padding = new Thickness(3), CornerRadius = new CornerRadius(4), Background = B(P.Light ? P.PanelAlt : P.Bg),
             BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1), Child = track,
         };
     }
@@ -1444,7 +1496,7 @@ internal sealed class MainWindow : Window
             });
             option.MinHeight = 32;
             option.Padding = new Thickness(4, 4);
-            option.CornerRadius = new CornerRadius(8);
+            option.CornerRadius = new CornerRadius(4);
             option.Background = current ? B(P.Panel) : Brushes.Transparent;
             option.BorderBrush = current ? B(P.AccentStroke) : Brushes.Transparent;
             AutomationProperties.SetName(option, $"Тема: {caption}");
@@ -1453,9 +1505,47 @@ internal sealed class MainWindow : Window
         }
         return new Border
         {
-            Padding = new Thickness(3), CornerRadius = new CornerRadius(11), Background = B(P.Light ? P.PanelAlt : P.Bg),
+            Padding = new Thickness(3), CornerRadius = new CornerRadius(4), Background = B(P.Light ? P.PanelAlt : P.Bg),
             BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1), Child = track,
         };
+    }
+
+    private async Task AccentDialog()
+    {
+        var dialog = Dialog("Акцентный цвет");
+        dialog.Height = 520;
+        var panel = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
+        var chosen = HackerAppearance.LoadAccent() ?? P.Accent;
+        var preview = new Border { Height = 36, Background = B(chosen), CornerRadius = new CornerRadius(4) };
+        var hex = new TextBox { Text = $"#{chosen.R:X2}{chosen.G:X2}{chosen.B:X2}", MaxLength = 7 };
+        StyleInput(hex);
+        var wheel = new AccentWheel { Width = 220, Height = 220, HorizontalAlignment = HorizontalAlignment.Center };
+        wheel.Picked += color => { chosen = color; hex.Text = $"#{color.R:X2}{color.G:X2}{color.B:X2}"; };
+        hex.TextChanged += (_, _) =>
+        {
+            if (hex.Text is { Length: 7 } value && Color.TryParse(value, out var color))
+            { chosen = color; preview.Background = B(color); }
+        };
+        panel.Children.Add(wheel);
+        panel.Children.Add(hex);
+        panel.Children.Add(preview);
+        var presets = new WrapPanel();
+        foreach (var value in new[] { "#42E8A0", "#35CFEA", "#AD91FF", "#FF637D", "#F5BC62", "#B6C5CD" })
+        {
+            var preset = Button(value, () => { hex.Text = value; return Task.CompletedTask; });
+            preset.Margin = new Thickness(0, 0, 4, 4);
+            presets.Children.Add(preset);
+        }
+        panel.Children.Add(presets);
+        panel.Children.Add(Button("Применить", () =>
+        {
+            HackerAppearance.SaveAccent(chosen); ApplyTheme(theme); dialog.Close(); return Task.CompletedTask;
+        }, true));
+        panel.Children.Add(Button("По умолчанию", () =>
+        {
+            HackerAppearance.SaveAccent(null); ApplyTheme(theme); dialog.Close(); return Task.CompletedTask;
+        }));
+        await dialog.ShowDialog(this);
     }
 
     private static Control Switch(string caption, bool value, Action<bool> changed)
@@ -1508,7 +1598,7 @@ internal sealed class MainWindow : Window
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         button.Padding = new Thickness(11, 4);
         button.MinHeight = 33;
-        button.CornerRadius = new CornerRadius(10);
+        button.CornerRadius = new CornerRadius(4);
         button.Background = B(P.PanelAlt);
         AutomationProperties.SetName(button, caption);
         return button;
@@ -1593,7 +1683,7 @@ internal sealed class MainWindow : Window
             }
             body.Children.Add(new Border
             {
-                Padding = new Thickness(10, 6), CornerRadius = new CornerRadius(10), Background = B(P.Panel),
+                Padding = new Thickness(10, 6), CornerRadius = new CornerRadius(4), Background = B(P.Panel),
                 BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1), Child = row, MinHeight = 44,
             });
         }
@@ -1662,7 +1752,7 @@ internal sealed class MainWindow : Window
     {
         var button = new Button
         {
-            Content = content, IsEnabled = !busy, CornerRadius = new CornerRadius(11),
+            Content = content, IsEnabled = !busy, CornerRadius = new CornerRadius(4),
             Padding = new Thickness(12, 6), MinHeight = 34, BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center,
             Background = B(P.Button), BorderBrush = B(P.Stroke), Foreground = B(P.Text),
@@ -1693,6 +1783,7 @@ internal sealed class MainWindow : Window
             button.Resources["ButtonBorderBrushDisabled"] = B(P.GoodStroke);
             button.Resources["ButtonForegroundDisabled"] = B(P.Light ? P.Good : P.Muted);
         }
+        if (HackerAppearance.Motion) PageMotion.BindButton(button);
         button.Click += async (_, _) => await click();
         return button;
     }
@@ -1725,7 +1816,7 @@ internal sealed class MainWindow : Window
     {
         input.MinHeight = 34;
         input.Padding = new Thickness(10, 6);
-        input.CornerRadius = new CornerRadius(9);
+        input.CornerRadius = new CornerRadius(4);
         input.Background = B(P.Input);
         input.BorderBrush = B(P.Stroke);
         input.Foreground = B(P.Text);
@@ -1747,18 +1838,14 @@ internal sealed class MainWindow : Window
     private static Border Card(Control content, double padding = 22) => new()
     {
         Child = content, Background = B(P.Panel), BorderBrush = B(P.Stroke), BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(14), Padding = new Thickness(padding),
+        CornerRadius = new CornerRadius(4), Padding = new Thickness(padding),
     };
 
     /// <summary>The highlighted card with the mascot: a soft diagonal gradient over the panel colour.</summary>
     private static Border Hero(Control content, double padding)
     {
         var card = Card(content, padding);
-        card.Background = new LinearGradientBrush
-        {
-            StartPoint = RelativePoint.TopLeft, EndPoint = RelativePoint.BottomRight,
-            GradientStops = { new GradientStop(P.HeroA, 0), new GradientStop(P.HeroB, 1) },
-        };
+        card.Background = B(P.Panel);
         card.BorderBrush = B(P.HeroStroke);
         return card;
     }
