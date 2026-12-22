@@ -108,15 +108,15 @@ internal static class PageMotion
     {
         var clock = Stopwatch.StartNew();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-        var offset = new TranslateTransform(0, 9);
+        var offset = new TranslateTransform(0, 18);
         control.RenderTransform = offset;
-        control.Opacity = .22;
+        control.Opacity = .08;
         timer.Tick += (_,_) =>
         {
-            var progress = Math.Min(1,clock.Elapsed.TotalMilliseconds/260);
+            var progress = Math.Min(1,clock.Elapsed.TotalMilliseconds/420);
             var remaining = Math.Pow(1-progress,3);
-            control.Opacity = 1-.78*remaining;
-            offset.Y = 9*remaining;
+            control.Opacity = 1-.92*remaining;
+            offset.Y = 18*remaining;
             if (progress >= 1) timer.Stop();
         };
         control.DetachedFromVisualTree += (_,_) => { timer.Stop(); control.Opacity = 1; offset.Y = 0; };
@@ -136,10 +136,10 @@ internal static class PageMotion
             if (Math.Abs(next-target)<.001) { next=target; timer.Stop(); }
             scale.ScaleX = scale.ScaleY = next;
         };
-        button.PointerEntered += (_,_) => Move(1.006);
+        button.PointerEntered += (_,_) => Move(1.018);
         button.PointerExited += (_,_) => Move(1);
-        button.PointerPressed += (_,_) => Move(.975);
-        button.PointerReleased += (_,_) => Move(button.IsPointerOver ? 1.006 : 1);
+        button.PointerPressed += (_,_) => Move(.955);
+        button.PointerReleased += (_,_) => Move(button.IsPointerOver ? 1.018 : 1);
         button.DetachedFromVisualTree += (_,_) => timer.Stop();
     }
 }
