@@ -56,6 +56,7 @@ internal sealed class MainWindow : Window
     private readonly Dictionary<Guid, Queue<double>> latencyHistory = new();
     private string? lastPage;
     private TrafficPanel? trafficPanel;
+    private readonly TrafficHistory trafficHistory = new();
 
     public MainWindow(VpnController controller)
     {
@@ -86,12 +87,14 @@ internal sealed class MainWindow : Window
         countdown.Tick += (_, _) => UpdateSubscription();
         clock.Tick += (_, _) =>
         {
-            if (IsVisible && WindowState != WindowState.Minimized) trafficPanel?.Sample(Connected);
+            trafficHistory.Sample(Connected);
+            if (IsVisible && WindowState != WindowState.Minimized) trafficPanel?.Refresh(trafficHistory);
             UpdateSession();
             UpdateRetry();
         };
         controller.Changed += update => Dispatcher.UIThread.Post(() =>
         {
+            if (view.Stage != update.Stage || view.ConnectedServer != update.ConnectedServer) trafficHistory.Reset();
             view = update;
             foreach (var node in update.Nodes ?? [])
             {
@@ -431,7 +434,7 @@ internal sealed class MainWindow : Window
         var onlineCard = Card(availability, 14);
         Grid.SetColumn(onlineCard, 1); details.Children.Add(onlineCard);
         trafficPanel = new TrafficPanel(P.Accent, P.Text, P.Muted, P.Stroke);
-        trafficPanel.Sample(Connected);
+        trafficPanel.Refresh(trafficHistory);
         var trafficCard = Card(trafficPanel, 14);
         Grid.SetColumn(trafficCard, 2); details.Children.Add(trafficCard);
         Grid.SetRow(details, 1); Grid.SetColumnSpan(details, 2); dashboard.Children.Add(details);
@@ -894,7 +897,7 @@ internal sealed class MainWindow : Window
         preferences.Children.Add(Label("Оформление", 24, B(P.Text), true));
         preferences.Children.Add(Section("Акцентный цвет"));
         preferences.Children.Add(AccentEditor());
-        preferences.Children.Add(Switch("Анимации интерфейса", HackerAppearance.Motion, HackerAppearance.SaveMotion));
+        preferences.Children.Add(Switch("Анимации интерфейса", HackerAppearance.Motion, enabled => { HackerAppearance.SaveMotion(enabled); Draw(); }));
         preferences.Children.Add(Section("Подключение"));
         if (OperatingSystem.IsWindows())
             preferences.Children.Add(Switch("Запускать вместе с Windows", Settings.AutoStartEnabled(),
