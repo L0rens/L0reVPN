@@ -557,7 +557,7 @@ internal sealed class MainWindow : Window
             VpnStage.Error or VpnStage.ServerUnavailable => P.HaloWarn,
             _ => P.HaloIdle,
         };
-        var content = new Grid { RowDefinitions = new("Auto,Auto,Auto,Auto"), RowSpacing = 8 };
+        var content = new Grid { RowDefinitions = new("Auto,Auto,Auto,Auto"), RowSpacing = 6 };
         var connection = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 14 };
         var portrait = new TunnelCore(view.Stage, P.Accent, P.Good, P.Warn, P.Muted, HackerAppearance.Motion) { Width = 94, Height = 94 };
         portrait.VerticalAlignment = VerticalAlignment.Center;
@@ -593,8 +593,6 @@ internal sealed class MainWindow : Window
         summary.Children.Add(title);
         if (choice is not null)
         {
-            var place = string.IsNullOrWhiteSpace(choice.City) ? Countries.Name(choice.Country)
-                : $"{choice.City}, {Countries.Name(choice.Country)}";
             var where = new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 7,
@@ -602,10 +600,8 @@ internal sealed class MainWindow : Window
             };
             ((TextBlock)where.Children[1]).VerticalAlignment = VerticalAlignment.Center;
             summary.Children.Add(where);
-            var placeText = Label(place, 11.5, B(P.Muted));
-            placeText.TextTrimming = TextTrimming.CharacterEllipsis;
-            placeText.TextWrapping = TextWrapping.NoWrap;
-            summary.Children.Add(placeText);
+            // The city is already shown in the atlas. Keep the compact connection
+            // card focused on state and reserve height for the server catalogue.
         }
         else if (subscription is { Active: false })
             summary.Children.Add(Label("VIP выдаёт администратор сервиса. Напиши ему в Telegram.", 12, B(P.Muted)));
@@ -688,7 +684,7 @@ internal sealed class MainWindow : Window
         }
         Grid.SetRow(footer, 2);
         content.Children.Add(footer);
-        var rail = new SignalRail(P.Accent, HackerAppearance.Motion, Connected || IsConnecting) { Height = 6 };
+        var rail = new SignalRail(P.Accent, HackerAppearance.Motion, Connected || IsConnecting) { Height = 4 };
         Grid.SetRow(rail, 3); content.Children.Add(rail);
         return Hero(content, 12);
     }
