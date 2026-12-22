@@ -61,6 +61,9 @@ internal sealed class MainWindow : Window
     private bool allowClose;
     private bool tickRunning;
     private bool resume;
+    private readonly Dictionary<Guid, Queue<double>> latencyHistory = new();
+    private string? lastPage;
+    private TrafficPanel? trafficPanel;
 
     public MainWindow(VpnController controller)
     {
@@ -91,12 +94,21 @@ internal sealed class MainWindow : Window
         countdown.Tick += (_, _) => UpdateSubscription();
         clock.Tick += (_, _) =>
         {
+            if (IsVisible && WindowState != WindowState.Minimized) trafficPanel?.Sample(Connected);
             UpdateSession();
             UpdateRetry();
         };
         controller.Changed += update => Dispatcher.UIThread.Post(() =>
         {
             view = update;
+            foreach (var node in update.Nodes ?? [])
+            {
+                if (node.PingMs is not { } ms || node.Status != "online") continue;
+                if (!latencyHistory.TryGetValue(node.Id, out var history))
+                    latencyHistory[node.Id] = history = new Queue<double>();
+                history.Enqueue(ms);
+                while (history.Count > 40) history.Dequeue();
+            }
             if (update.Account is null) screen = "home";
             if (update.ConnectedServer.HasValue) selected = update.ConnectedServer;
             if (!busy && update.Account is null && update.Message is null) return;
@@ -208,6 +220,7 @@ internal sealed class MainWindow : Window
     {
         timer.Stop();
         countdown.Stop();
+        clock.Stop();
         network?.Dispose();
         try { await controller.DisconnectAsync(lifetime.Token); }
         finally
@@ -231,6 +244,7 @@ internal sealed class MainWindow : Window
     {
         var offset = serverScroll?.Offset.Y ?? 0;
         serverScroll = null;
+        trafficPanel = null;
         subscriptionTrack = null;
         sessionText = null;
         retryText = null;
@@ -238,6 +252,7 @@ internal sealed class MainWindow : Window
         shell.Background = B(P.Bg);
         shell.BorderBrush = B(P.Stroke);
         frame.Children[0] = TopBar();
+        var page = view.Account is null ? "auth" : screen;
         body.Content = view.Account is null ? DrawAuth() : screen switch
         {
             "settings" => DrawSettings(),
@@ -245,6 +260,9 @@ internal sealed class MainWindow : Window
             "split" => DrawSplit(),
             _ => DrawHome(offset),
         };
+        if (page != lastPage && HackerAppearance.Motion && body.Content is Control next)
+            PageMotion.Enter(next);
+        lastPage = page;
         TrayMenuChanged?.Invoke();
     }
 
@@ -388,7 +406,7 @@ internal sealed class MainWindow : Window
         if (selected is null || !nodes.Any(node => node.Id == selected))
             selected = nodes.FirstOrDefault(node => node.Status == "online")?.Id;
         var choice = nodes.FirstOrDefault(node => node.Id == selected);
-        var dashboard = new Grid { ColumnDefinitions = new("170,*,320"), ColumnSpacing = 12 };
+        var dashboard = new Grid { ColumnDefinitions = new("150,*,280"), ColumnSpacing = 12 };
         var nav = new StackPanel { Spacing = 10 };
         nav.Children.Add(Tech("WORKSPACE / 01", 11, B(P.Muted)));
         nav.Children.Add(MenuItem(HomePath, "Главная", () => Task.CompletedTask));
@@ -400,12 +418,14 @@ internal sealed class MainWindow : Window
         nav.Children.Add(Tech(choice?.Protocol == "amneziawg" ? "AMNEZIAWG" : choice?.Protocol == "wireguard" ? "WIREGUARD" : "—", 11, B(P.Muted)));
         nav.Children.Add(Tech($"CLIENT {AppVersion}", 10, B(P.Muted)));
         dashboard.Children.Add(Card(nav, 14));
-        var main = new Grid { RowDefinitions = new("*,Auto"), RowSpacing = 12 };
+        var main = new Grid { RowDefinitions = new("*,Auto,Auto"), RowSpacing = 10 };
         main.Children.Add(ConnectionCard(choice));
         var details = new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 10 };
         var ping = new StackPanel { Spacing = 6, Children = {
             Tech("LATENCY / MS", 10, B(P.Muted)),
-            Tech(choice?.PingMs is { } ms ? ms.ToString() : "—", 26, B(P.Accent), true) } };
+            Tech(choice?.PingMs is { } ms ? ms.ToString() : "—", 24, B(P.Accent), true) } };
+        if (choice is not null && latencyHistory.TryGetValue(choice.Id, out var history))
+            ping.Children.Add(new SignalTrace(history.ToArray(), P.Accent, P.Stroke) { Height = 32 });
         var availability = new StackPanel { Spacing = 6, Children = {
             Tech("NODES / ONLINE", 10, B(P.Muted)),
             Tech($"{nodes.Count(n => n.Status == "online")}/{nodes.Count}", 26, B(P.Text), true) } };
@@ -413,6 +433,10 @@ internal sealed class MainWindow : Window
         var onlineCard = Card(availability, 14);
         Grid.SetColumn(onlineCard, 1); details.Children.Add(onlineCard);
         Grid.SetRow(details, 1); main.Children.Add(details);
+        trafficPanel = new TrafficPanel(P.Accent, P.Text, P.Muted, P.Stroke);
+        trafficPanel.Sample(Connected);
+        var trafficCard = Card(trafficPanel, 12);
+        Grid.SetRow(trafficCard, 2); main.Children.Add(trafficCard);
         Grid.SetColumn(main, 1); dashboard.Children.Add(main);
         var catalog = ServerCatalog(nodes, oldOffset);
         Grid.SetColumn(catalog, 2); dashboard.Children.Add(catalog);
@@ -445,7 +469,7 @@ internal sealed class MainWindow : Window
         };
         var content = new Grid { RowDefinitions = new("*,Auto,Auto"), RowSpacing = 9 };
         var connection = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 4 };
-        var portrait = new TunnelRadar(view.Stage, P.Accent, P.Good, P.Warn, P.Muted, HackerAppearance.Motion) { Width = 190, Height = 190 };
+        var portrait = new TunnelRadar(view.Stage, P.Accent, P.Good, P.Warn, P.Muted, HackerAppearance.Motion) { Width = 126, Height = 126 };
         portrait.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(portrait, 1);
         connection.Children.Add(portrait);
@@ -1759,6 +1783,7 @@ internal sealed class MainWindow : Window
             button.Resources["ButtonBorderBrushDisabled"] = B(P.GoodStroke);
             button.Resources["ButtonForegroundDisabled"] = B(P.Light ? P.Good : P.Muted);
         }
+        if (HackerAppearance.Motion) PageMotion.BindButton(button);
         button.Click += async (_, _) => await click();
         return button;
     }
