@@ -97,7 +97,9 @@ public sealed class DesktopViewTests
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         typeof(MainWindow).GetField("view", flags)!.SetValue(window, view);
         var directory = Environment.GetEnvironmentVariable("LOREVPN_SCREENSHOTS");
-        foreach (var page in new[] { "home", "connected", "settings" })
+        PageDeck? originalDeck = null;
+        TabTrack? originalTrack = null;
+        foreach (var page in new[] { "home", "connected", "settings", "home" })
         {
             var current = page == "connected" ? view with { Stage = VpnStage.Connected, ConnectedServer = nodes[0].Id, ConnectedAt = now } : view;
             typeof(MainWindow).GetField("view", flags)!.SetValue(window, current);
@@ -105,6 +107,11 @@ public sealed class DesktopViewTests
             typeof(MainWindow).GetMethod("Draw", flags)!.Invoke(window, null);
             var content = (Control)window.Content!;
             var labels = content.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
+            var deck = Assert.Single(content.GetLogicalDescendants().OfType<PageDeck>());
+            var track = Assert.Single(content.GetLogicalDescendants().OfType<TabTrack>());
+            if (originalDeck is not null) Assert.Same(originalDeck, deck);
+            if (originalTrack is not null) Assert.Same(originalTrack, track);
+            originalDeck = deck; originalTrack = track;
             Assert.Contains("Подключение", labels);
             Assert.Contains("Настройки", labels);
             Assert.DoesNotContain("Светлая", labels);
@@ -113,7 +120,11 @@ public sealed class DesktopViewTests
             if (page != "settings")
             {
                 Assert.Contains(page == "connected" ? "VPN подключён" : "VPN отключён", labels);
-                Assert.Contains(content.GetLogicalDescendants().OfType<NetworkAtlas>(), atlas => atlas.Name == "NetworkAtlas");
+                var atlas = Assert.Single(content.GetLogicalDescendants().OfType<NetworkAtlas>());
+                Assert.Equal("NetworkAtlas", atlas.Name);
+                Assert.False(atlas.IsHitTestVisible);
+                Assert.Single(atlas.Children.OfType<AtlasSurface>());
+                Assert.Single(atlas.Children.OfType<AtlasOverlay>());
                 Assert.Contains("Paris / Франция", labels);
             }
             else
@@ -140,6 +151,19 @@ public sealed class DesktopViewTests
                 window.Content = content;
             }
         }
+    }
+
+    [AvaloniaFact]
+    public void PageRevealRemainsActiveAcrossSamePageDataUpdates()
+    {
+        var deck = new PageDeck(Palette.Dark);
+        deck.ShowPage(new TextBlock { Text = "a" }, true, true);
+        var curtain = Assert.Single(deck.Children.OfType<RevealCurtain>());
+        Assert.True(curtain.Running);
+        deck.ShowPage(new TextBlock { Text = "b" }, false, true);
+        if (HackerAppearance.Motion) Assert.True(curtain.Running);
+        curtain.Finish();
+        Assert.False(curtain.Running);
     }
 
     [AvaloniaFact]
