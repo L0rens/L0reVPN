@@ -99,13 +99,21 @@ public sealed class DesktopViewTests
         var directory = Environment.GetEnvironmentVariable("LOREVPN_SCREENSHOTS");
         PageDeck? originalDeck = null;
         TabTrack? originalTrack = null;
+        // Keep the passive visual tree attached throughout navigation. Opening the
+        // real MainWindow would restore the account and invoke the broker.
+        var content = (Control)window.Content!;
+        window.Content = null;
+        var host = new Window { Width = 1260, Height = 760, SystemDecorations = SystemDecorations.None,
+            RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark, Content = content };
+        host.Show();
+        try
+        {
         foreach (var page in new[] { "home", "connected", "settings", "home" })
         {
             var current = page == "connected" ? view with { Stage = VpnStage.Connected, ConnectedServer = nodes[0].Id, ConnectedAt = now } : view;
             typeof(MainWindow).GetField("view", flags)!.SetValue(window, current);
             typeof(MainWindow).GetField("screen", flags)!.SetValue(window, page == "connected" ? "home" : page);
             typeof(MainWindow).GetMethod("Draw", flags)!.Invoke(window, null);
-            var content = (Control)window.Content!;
             var labels = content.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
             var deck = Assert.Single(content.GetLogicalDescendants().OfType<PageDeck>());
             var track = Assert.Single(content.GetLogicalDescendants().OfType<TabTrack>());
@@ -132,25 +140,56 @@ public sealed class DesktopViewTests
                 Assert.Contains(content.GetLogicalDescendants().OfType<AccentWheel>(), _ => true);
                 Assert.Contains(content.GetLogicalDescendants().OfType<IdentitySeal>(), seal => seal.Name == "AccountSeal");
             }
-            // Do not open the live MainWindow: its Opened handler starts account
-            // restore and the privileged tunnel broker. Render the real controls
-            // in a passive host using the synthetic data above instead.
+            if (page == "settings" && HackerAppearance.Motion)
+            {
+                var curtain = Assert.Single(deck.Children.OfType<RevealCurtain>());
+                Assert.True(curtain.Running);
+                await Task.Delay(160);
+                using var transitionFrame = host.CaptureRenderedFrame();
+                Assert.NotNull(transitionFrame);
+                if (!string.IsNullOrEmpty(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                    transitionFrame!.Save(Path.Combine(directory, "transition.png"));
+                }
+            }
             if (!string.IsNullOrEmpty(directory))
             {
                 Directory.CreateDirectory(directory);
-                window.Content = null;
-                var host = new Window { Width = 1260, Height = 760, SystemDecorations = SystemDecorations.None,
-                    RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark, Content = content };
-                host.Show();
                 await Task.Delay(1250);
                 using var frame = host.CaptureRenderedFrame();
                 Assert.NotNull(frame);
                 frame!.Save(Path.Combine(directory, page + ".png"));
-                host.Content = null;
-                host.Close();
-                window.Content = content;
             }
         }
+        }
+        finally { host.Content = null; host.Close(); window.Content = content; }
+    }
+
+    [AvaloniaFact]
+    public async Task StaticAtlasDoesNotChangeWhenPointerMovesOverIt()
+    {
+        var node = new VpnNode(Guid.NewGuid(), "demo", "LV", "Riga", "online");
+        var atlas = new NetworkAtlas(Palette.Dark, new AtlasCamera(), node, new[] { node }, VpnStage.Disconnected, false);
+        var host = new Window { Width = 640, Height = 360, SystemDecorations = SystemDecorations.None, Content = atlas };
+        host.Show();
+        try
+        {
+            await Task.Delay(100);
+            using var before = host.CaptureRenderedFrame();
+            Assert.NotNull(before);
+            using var a = new MemoryStream();
+            before!.Save(a);
+            host.MouseMove(new Point(120, 80));
+            host.MouseMove(new Point(420, 180));
+            await Task.Delay(800);
+            using var after = host.CaptureRenderedFrame();
+            Assert.NotNull(after);
+            using var b = new MemoryStream();
+            after!.Save(b);
+            Assert.Equal(System.Security.Cryptography.SHA256.HashData(a.ToArray()), System.Security.Cryptography.SHA256.HashData(b.ToArray()));
+        }
+        finally { host.Close(); }
     }
 
     [AvaloniaFact]
@@ -176,6 +215,10 @@ public sealed class DesktopViewTests
         Assert.InRange(paris.Value.Longitude, 2.3, 2.4);
         Assert.Null(AtlasData.Find(node with { City = "UnknownCity999" }));
         Assert.Null(AtlasData.Find(node with { Country = "DE" }));
+        var riga = AtlasData.Find(node with { Country = "LV", City = "Riga" });
+        Assert.NotNull(riga);
+        Assert.InRange(riga.Value.Latitude, 56.9, 57.1);
+        Assert.InRange(riga.Value.Longitude, 24.0, 24.2);
         var camera = new AtlasCamera();
         camera.Set(node.Id, paris, VpnStage.Connected, false);
         Assert.Equal(3.25, camera.Current(false).Zoom);
