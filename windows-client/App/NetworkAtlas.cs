@@ -15,7 +15,7 @@ internal readonly record struct AtlasLocation(string City, string Country, doubl
 /// <summary>Local public-domain Natural Earth geography. No location service, network calls or IP lookup.</summary>
 internal static class AtlasData
 {
-    private sealed record Store(StreamGeometry Land, Dictionary<string, AtlasLocation> Cities);
+    private sealed record Store(StreamGeometry Land, StreamGeometry Borders, Dictionary<string, AtlasLocation> Cities);
     private static readonly Lazy<Store> Data = new(Load);
     private static Store Load()
     {
@@ -37,6 +37,21 @@ internal static class AtlasData
                 if (!first) ctx.EndFigure(true);
             }
         }
+        var borders = new StreamGeometry();
+        using (var ctx = borders.Open())
+        {
+            foreach (var line in json.RootElement.GetProperty("borders").EnumerateArray())
+            {
+                bool first = true;
+                foreach (var coordinate in line.EnumerateArray())
+                {
+                    var p = new Point(coordinate[0].GetDouble(), -coordinate[1].GetDouble());
+                    if (first) { ctx.BeginFigure(p, false); first = false; }
+                    else ctx.LineTo(p);
+                }
+                if (!first) ctx.EndFigure(false);
+            }
+        }
         var cities = new Dictionary<string, AtlasLocation>(StringComparer.Ordinal);
         foreach (var city in json.RootElement.GetProperty("cities").EnumerateArray())
         {
@@ -47,11 +62,12 @@ internal static class AtlasData
             cities.TryAdd(Key(country, name), loc);
             cities.TryAdd(Key(country, ascii), loc);
         }
-        return new Store(land, cities);
+        return new Store(land, borders, cities);
     }
     private static string Key(string country, string city) => country.ToUpperInvariant() + ":" +
         string.Concat(city.Normalize(NormalizationForm.FormD).Where(c => char.IsLetterOrDigit(c)).Select(char.ToUpperInvariant));
     public static StreamGeometry Land => Data.Value.Land;
+    public static StreamGeometry Borders => Data.Value.Borders;
     public static AtlasLocation? Find(VpnNode? node)
     {
         if (node is null || string.IsNullOrWhiteSpace(node.City)) return null;
@@ -136,7 +152,10 @@ internal sealed class NetworkAtlas : Control
         for(int lat=-60;lat<=90;lat+=15)
             dc.DrawLine(grid,P(-180,lat),P(180,lat));
         using(dc.PushTransform(new Matrix(s,0,0,s,tx,ty)))
-            dc.DrawGeometry(Ink(palette.Accent,.085),Line(palette.Accent,.42,.8/s),AtlasData.Land);
+        {
+            dc.DrawGeometry(Ink(palette.Accent,.085),Line(palette.Accent,.54,.9/s),AtlasData.Land);
+            dc.DrawGeometry(null,Line(palette.Accent,.26,.7/s),AtlasData.Borders);
+        }
 
         // A slow illumination sweep; no simulated packets, progress or fake telemetry.
         if (motion)
@@ -181,6 +200,18 @@ internal sealed class NetworkAtlas : Control
             dc.DrawEllipse(Ink(tone,.12),Line(tone,.6),p,16,16);
             dc.DrawEllipse(null,Line(tone,.90,1.5),p,9,9);
             dc.DrawEllipse(Ink(tone,active ? 1 : .75),null,p,4,4);
+            var city = new FormattedText(target.City.ToUpperInvariant() + " / " + target.Country, CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight, new Typeface(new FontFamily("avares://LoreVpn/Fonts#JetBrains Mono")), 11, Ink(palette.Text,1));
+            var labelWidth=city.Width+18;
+            if(labelWidth<w-20)
+            {
+                var left=Math.Clamp(p.X+34,8,w-labelWidth-8);
+                var top=Math.Clamp(p.Y-34,8,h-31);
+                var labelRect=new Rect(left,top,labelWidth,23);
+                dc.DrawLine(Line(tone,.5),p,new Point(left,top+11));
+                dc.DrawRectangle(new SolidColorBrush(palette.Bg),Line(tone,.65),labelRect);
+                dc.DrawText(city,new Point(left+9,top+4));
+            }
             var ticks=Line(tone,.65,1.5);
             for(int i=0;i<4;i++)
             {
