@@ -275,6 +275,18 @@ public sealed class DesktopViewTests
         Assert.Equal(1, camera.Current(false).Zoom);
     }
 
+    [AvaloniaFact]
+    public void AccountIdentityUsesTheTitleBarMarkAndFollowsAccent()
+    {
+        foreach (var color in new[] { Color.Parse("#9DFB68"), Color.Parse("#DB175A"), Color.Parse("#53D1FF") })
+        {
+            var seal = new IdentitySeal(color);
+            Assert.Equal("[/]", seal.Text);
+            Assert.Equal(color, Assert.IsAssignableFrom<ISolidColorBrush>(seal.Foreground).Color);
+            Assert.False(seal.IsHitTestVisible);
+        }
+    }
+
     [Fact]
     public void AccentAlsoColorsVipAndOnlineIndicators()
     {
