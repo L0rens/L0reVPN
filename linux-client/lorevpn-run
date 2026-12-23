@@ -6,6 +6,11 @@ if (( EUID == 0 || $# == 0 )); then
 fi
 # Scope mode preserves the launcher environment and working directory.
 options=()
+if [[ -n ${LOREVPN_LAUNCH_SCOPE:-} ]]; then
+    [[ $LOREVPN_LAUNCH_SCOPE =~ ^lorevpn-[a-f0-9]{32}\.scope$ ]] || exit 2
+    options+=("--unit=$LOREVPN_LAUNCH_SCOPE")
+    unset LOREVPN_LAUNCH_SCOPE
+fi
 if systemd-run --help | grep -q -- '--expand-environment'; then
     options+=(--expand-environment=no)
 fi

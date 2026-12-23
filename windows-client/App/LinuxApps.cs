@@ -38,16 +38,17 @@ internal sealed partial class MainWindow
     {
         var saved = SplitAppsList.Load();
         var page = new Grid { RowDefinitions = new("Auto,*,Auto"), RowSpacing = 12 };
-        var intro = Label("Остальной трафик идёт напрямую. Полностью закрой нужную программу, включая трей, и запусти её отсюда. Дочерние процессы наследуют маршрут.", 13, B(P.Text));
+        var intro = Label("Лучше выбрать ярлык из меню — так сохранятся параметры запуска. Закрой старое окно и выйди из программы в трее, затем запусти её отсюда.", 13, B(P.Text));
         page.Children.Add(intro);
         var columns = new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 18 };
         Grid.SetRow(columns, 1);
         page.Children.Add(columns);
         var list = new StackPanel { Spacing = 5 };
         var choices = new StackPanel { Spacing = 5 };
-        var search = new TextBox { Watermark = "Поиск среди запущенных программ" };
+        var search = new TextBox { Watermark = "Найти приложение по названию или пути" };
         StyleInput(search);
-        var found = RunningPrograms.List();
+        var found = LinuxLauncher.Installed().OrderBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Concat(RunningPrograms.List()).ToList();
 
         Control Column(string caption, Control action, Control items)
         {
@@ -65,7 +66,7 @@ internal sealed partial class MainWindow
         {
             var grid = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8, Margin = new Thickness(0, 3) };
             var name = Label(entry.Name, 13, B(P.Text), true);
-            var path = Tech(entry.Path, 10.5, B(P.Muted));
+            var path = Tech((LinuxLauncher.IsDesktop(entry.Path) ? "Ярлык  ·  " : "") + entry.Path, 10.5, B(P.Muted));
             foreach (var text in new[] { name, path })
             {
                 text.TextWrapping = TextWrapping.NoWrap;
@@ -112,9 +113,15 @@ internal sealed partial class MainWindow
         void Filter()
         {
             choices.Children.Clear();
-            foreach (var entry in found.Where(x => !saved.Any(s => s.Path == x.Path) &&
-                         x.Path.Contains(search.Text?.Trim() ?? "", StringComparison.OrdinalIgnoreCase)))
-                choices.Children.Add(Row(entry, Button("Добавить", () => Add(entry))));
+            var query = search.Text?.Trim() ?? "";
+            var available = found.Where(x => !saved.Any(s => s.Path == x.Path) &&
+                (x.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || x.Path.Contains(query, StringComparison.OrdinalIgnoreCase)));
+            foreach (var section in available.GroupBy(x => LinuxLauncher.IsDesktop(x.Path)))
+            {
+                choices.Children.Add(Tech(section.Key ? "ИЗ МЕНЮ ПРИЛОЖЕНИЙ" : "ЗАПУЩЕННЫЕ ПРОЦЕССЫ", 11, B(P.Muted)));
+                foreach (var entry in section)
+                    choices.Children.Add(Row(entry, Button("Добавить", () => Add(entry))));
+            }
             if (choices.Children.Count == 0) choices.Children.Add(Label("Нет подходящих программ.", 12, B(P.Muted)));
         }
         search.TextChanged += (_, _) => Filter();
@@ -123,9 +130,15 @@ internal sealed partial class MainWindow
         {
             try
             {
-                var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "Исполняемый файл Linux" });
+                var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "Программа Linux или ярлык .desktop" });
                 if (files.Count == 0) return;
                 var path = files[0].TryGetLocalPath();
+                if (path is not null && SplitAppsList.Valid(path) && LinuxLauncher.IsDesktop(path))
+                {
+                    if (LinuxLauncher.Read(path) is { } desktop) await Add(new(path, desktop.Name));
+                    else await MessageDialog("Ярлык", "Не могу запустить этот ярлык в группе VPN. Выбери исполняемый файл обычной Linux-версии.");
+                    return;
+                }
                 if (path is null || !SplitAppsList.Valid(path) || !File.Exists(path) || !OperatingSystem.IsLinux() ||
                     (File.GetUnixFileMode(path) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0)
                 {
@@ -140,7 +153,7 @@ internal sealed partial class MainWindow
             }
         });
         columns.Children.Add(Column($"МОИ ПРИЛОЖЕНИЯ / {saved.Count}", browse, list));
-        var right = Column("СЕЙЧАС ЗАПУЩЕНЫ", search, choices);
+        var right = Column("ВЫБОР ПРОГРАММЫ", search, choices);
         Grid.SetColumn(right, 1);
         columns.Children.Add(right);
         var tip = Label("Steam · Чтобы пустить отдельную игру через VPN, укажи в её параметрах запуска " + SteamOption +
@@ -150,23 +163,50 @@ internal sealed partial class MainWindow
         return page;
     }
 
-    internal static ProcessStartInfo SelectedStart(string path) =>
-        new(Runner) { UseShellExecute = false, ArgumentList = { path } };
+    internal static ProcessStartInfo SelectedStart(string path)
+    {
+        var info = new ProcessStartInfo(Runner) { UseShellExecute = false };
+        if (LinuxLauncher.IsDesktop(path))
+        {
+            var app = LinuxLauncher.Read(path) ?? throw new IOException("invalid launcher");
+            foreach (var arg in app.Arguments) info.ArgumentList.Add(arg);
+            if (app.Directory is { } cwd) info.WorkingDirectory = cwd;
+        }
+        else info.ArgumentList.Add(path);
+        return info;
+    }
+
+    private readonly HashSet<string> launching = new(StringComparer.Ordinal);
 
     private async Task StartSelected(ExcludedProgram entry)
     {
-        if (!Connected || !controller.ActiveAppsOnly) return;
+        if (!Connected || !controller.ActiveAppsOnly || !launching.Add(entry.Path)) return;
         try
         {
-            using var child = Process.Start(SelectedStart(entry.Path)) ?? throw new IOException();
-            var exited = child.WaitForExitAsync();
-            if (await Task.WhenAny(exited, Task.Delay(2000)) == exited && child.ExitCode != 0)
-                throw new IOException();
-            notices.Show(new Notification("Запуск через VPN", entry.Name, NotificationType.Information));
+            if (!File.Exists(entry.Path))
+            {
+                await MessageDialog("Файл не найден", "Убери старую запись и добавь программу из меню справа. Для AppImage выбери сам файл .AppImage.");
+                return;
+            }
+            var start = SelectedStart(entry.Path);
+            var scope = $"lorevpn-{Guid.NewGuid():N}.scope";
+            start.Environment["LOREVPN_LAUNCH_SCOPE"] = scope;
+            using var child = Process.Start(start) ?? throw new IOException();
+            await Task.Delay(2000);
+            if (!Connected || !controller.ActiveAppsOnly || lifetime.IsCancellationRequested) return;
+            if (child.HasExited && child.ExitCode != 0) throw new IOException();
+            if (!LinuxLauncher.InScope(scope))
+            {
+                await MessageDialog("VPN для программы не подтверждён",
+                    "В группе VPN нет запущенного приложения. Возможно, открылось старое окно. Полностью выйди из программы, включая трей, и запусти заново из L0reVPN.");
+                return;
+            }
+            notices.Show(new Notification("Программа в группе VPN", entry.Name, NotificationType.Information));
         }
         catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException or UnauthorizedAccessException)
         {
-            await MessageDialog("Не удалось запустить", "Проверь путь, установку lorevpn-run, nftables и доступ к systemd --user.");
+            await MessageDialog("Не удалось запустить", "Выбери ярлык из меню вместо служебного процесса. Проверь доступ к systemd --user и наличие nftables.");
         }
+        finally { launching.Remove(entry.Path); }
     }
 }
