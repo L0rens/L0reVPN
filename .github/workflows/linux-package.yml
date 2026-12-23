@@ -52,13 +52,15 @@ jobs:
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Test Linux routing and desktop
+      - name: Test Linux routing
         run: |
-          sudo apt-get update -qq
+          if ! command -v nft; then sudo apt-get update -qq; fi
           sudo apt-get install -y nftables
           (cd linux-client/broker && LOREVPN_TEST_RULEFILE="$RUNNER_TEMP/direct.nft" go test -race ./...)
           sudo bash linux-client/test-apps.sh "$RUNNER_TEMP/direct.nft"
-          dotnet test windows-client/Tests/LoreVpn.Tests.csproj -c Release
+      - name: Test Linux interface
+        if: success() || failure()
+        run: dotnet test windows-client/Tests/LoreVpn.Tests.csproj -c Release
 
       - name: Build the broker
         working-directory: linux-client/broker

@@ -52,7 +52,7 @@ func (a *appRouting) rules() string {
 		meta skuid ` + a.uid + ` socket cgroupv2 level 4 "` + a.group() + `" counter meta mark set ` + appMark + ` ct mark set ` + appMark + `
 	}
 	chain guard {
-		type filter hook output priority filter; policy accept;
+		type filter hook postrouting priority mangle; policy accept;
 		meta mark ` + appMark + ` oifname != "` + tunnelName + `" counter drop
 	}
 	chain prerouting {

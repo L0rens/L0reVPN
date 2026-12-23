@@ -259,6 +259,7 @@ func TestOnlySelectedNeverInstallsGlobalVPN(t *testing.T) {
 		n:=network{runtime:t.TempDir(),run:func(ctx context.Context,name string,args ...string)(string,error){
 			cmd:=name+" "+strings.Join(args," ")
 			if name=="resolvectl" || name=="nmcli" || strings.Contains(cmd,"rule add") {t.Fatal(cmd)}
+			if name=="sysctl" { return "0",nil }
 			if name=="awg" || name=="wg" {return spec.ServerKey+" 100",nil}
 			if strings.Contains(cmd,"route show table 51909") { return "default dev l0revpn scope link",nil }
 			return "",nil

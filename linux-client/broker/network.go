@@ -161,6 +161,7 @@ func (n network) upSelected(ctx context.Context, spec *lease, key string) error 
 		return err
 	}
 	if _,err:=n.run(ctx,quick,"up",config);err!=nil {return fmt.Errorf("%w: %s up",errTunnelSetup,quick)}
+	if err:=n.enableMarkedReplies(ctx); err!=nil {return fmt.Errorf("%w: reply routing",errTunnelSetup)}
 	for _,v:=range []string{"-4","-6"} {
 		routes,err:=n.run(ctx,"ip",v,"route","show","table",appRoutes,"default")
 		if err!=nil || !strings.Contains(routes,"default dev "+tunnelName) {
@@ -194,7 +195,27 @@ func (n network) waitHandshake(ctx context.Context, key, tool string) error {
 	return errNoHandshake
 }
 
+const validMark = "net.ipv4.conf.all.src_valid_mark"
+
+// Strict reverse-path filtering must use the reply mark. Like wg-quick, set
+// src_valid_mark, but remember when we changed it and undo it on teardown.
+func (n network) enableMarkedReplies(ctx context.Context) error {
+	status, err := n.run(ctx, "sysctl", "-n", validMark)
+	if err != nil { return err }
+	if status == "1" {return nil}
+	if status != "0" {return errTunnelSetup}
+	if err := os.WriteFile(filepath.Join(n.runtime,"restore-src-valid-mark"),[]byte("0"),0600); err != nil {return err}
+	_,err=n.run(ctx,"sysctl","-qw",validMark+"=1")
+	return err
+}
+
 func (n network) down(ctx context.Context) error {
+	restore:=filepath.Join(n.runtime,"restore-src-valid-mark")
+	if _,err:=os.Stat(restore);err==nil {
+		if _,err=n.run(ctx,"sysctl","-qw",validMark+"=0");err==nil {
+			_ = os.Remove(restore)
+		}
+	}
 	n.clearBypass(ctx)
 	config, marker := n.paths()
 	mode, err := os.ReadFile(marker)
