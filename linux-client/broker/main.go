@@ -23,7 +23,7 @@ type broker struct {
 
 func (b *broker) bypass() *appBypass {
 	if b.apps == nil {
-		b.apps = &appBypass{run: b.network.run, runtime: b.network.runtime, cgroups: "/sys/fs/cgroup", proc: "/proc"}
+		b.apps = &appBypass{run: b.network.run, runtime: b.network.runtime, cgroups: "/sys/fs/cgroup", uid: os.Getenv("LOREVPN_DESKTOP_UID")}
 	}
 	return b.apps
 }
@@ -34,6 +34,8 @@ func (b *broker) apply(ctx context.Context, req request) (string, error) {
 	defer b.mu.Unlock()
 	now := time.Now()
 	switch req.Action {
+	case "direct":
+		return "", b.bypass().ensure(ctx, true)
 	case "up":
 		if err := validateTunnel(req.Lease, req.PrivateKey, now); err != nil {
 			return "", err
@@ -42,8 +44,12 @@ func (b *broker) apply(ctx context.Context, req request) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		apps, err := validApps(req.Apps)
-		if err != nil {
+		if len(req.Apps) != 0 {
+			return "", errors.New("use lorevpn-direct for per-application routing")
+		}
+		// If a direct application is already running, install exclusions before
+		// switching the default route. Keep them across tunnel reconnects.
+		if err := b.bypass().ensure(ctx, false); err != nil {
 			return "", err
 		}
 		b.expiry = req.Lease.LeaseExpires
@@ -52,14 +58,13 @@ func (b *broker) apply(ctx context.Context, req request) (string, error) {
 			b.cleanup()
 			return "", err
 		}
-		return b.bypass().start(ctx, apps), nil
+		return "", nil
 	case "renew":
 		if b.expiry.IsZero() || !b.expiry.After(now) || !validExpiry(req.ExpiresAt, now) {
 			return "", errors.New("invalid renewal")
 		}
 		b.expiry = req.ExpiresAt
 	case "down":
-		b.bypass().stop(ctx)
 		if err := b.network.down(ctx); err != nil {
 			b.expiry = now
 			return "", err
@@ -74,7 +79,6 @@ func (b *broker) apply(ctx context.Context, req request) (string, error) {
 func (b *broker) cleanup() {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	b.bypass().stop(ctx)
 	if err := b.network.down(ctx); err != nil {
 		log.Print("Tunnel cleanup failed")
 		return
@@ -126,6 +130,12 @@ func (b *broker) serveConnection(ctx context.Context, stream net.Conn) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--direct" {
+		if err := launchDirect(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	mode := flag.String("driver", "auto", "auto, resolved, or networkmanager")
 	root := flag.String("runtime-dir", "/run/lorevpn", "root-owned runtime directory")
 	cleanup := flag.Bool("cleanup", false, "remove state from a previous broker")
@@ -135,8 +145,8 @@ func main() {
 	}
 	device := network{runtime: *root, mode: *mode, run: runCommand}
 	startup, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	(&appBypass{run: runCommand, runtime: *root, cgroups: "/sys/fs/cgroup", proc: "/proc"}).stop(startup)
 	err := device.down(startup)
+	(&appBypass{run: runCommand, runtime: *root, cgroups: "/sys/fs/cgroup", uid: os.Getenv("LOREVPN_DESKTOP_UID")}).stop(startup)
 	cancel()
 	if err != nil {
 		log.Fatal("Existing VPN tunnel could not be removed")

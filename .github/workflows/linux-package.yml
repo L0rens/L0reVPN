@@ -2,7 +2,7 @@ name: Linux package
 
 on:
   push:
-    branches: [main]
+    branches: [main, linux-app-split]
     paths:
       - 'deploy/api-endpoints.txt'
       - 'tools/api-addresses.sh'
@@ -52,6 +52,14 @@ jobs:
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Test Linux routing and desktop
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y nftables
+          (cd linux-client/broker && LOREVPN_TEST_RULEFILE="$RUNNER_TEMP/direct.nft" go test -race ./...)
+          sudo bash linux-client/test-direct.sh "$RUNNER_TEMP/direct.nft"
+          dotnet test windows-client/Tests/LoreVpn.Tests.csproj -c Release
+
       - name: Build the broker
         working-directory: linux-client/broker
         run: CGO_ENABLED=0 go build -trimpath -o ../publish/lorevpn-broker .
@@ -78,12 +86,19 @@ jobs:
         run: |
           package=dist/L0reVPN-Linux-x64
           mkdir -p "$package"
-          cp -r linux-client/install.sh linux-client/uninstall.sh linux-client/fix-broker-access.sh \
+          cp -r linux-client/install.sh linux-client/lorevpn-direct linux-client/uninstall.sh linux-client/fix-broker-access.sh \
               linux-client/systemd linux-client/publish "$package/"
           tar -czf L0reVPN-Linux-x64.tar.gz -C dist L0reVPN-Linux-x64
           ls -la L0reVPN-Linux-x64.tar.gz
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: L0reVPN-Linux-x64
+          path: L0reVPN-Linux-x64.tar.gz
+          if-no-files-found: error
+
       - name: Publish versioned Linux package
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -98,6 +113,7 @@ jobs:
           fi
 
       - name: Publish release linux-latest
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}

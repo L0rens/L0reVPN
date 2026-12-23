@@ -20,6 +20,7 @@ getent group lorevpn >/dev/null || groupadd --system lorevpn
 usermod -aG lorevpn "$1"
 install -d -m 0755 /usr/local/libexec /opt/lorevpn
 install -m 0755 "$root/publish/lorevpn-broker" /usr/local/libexec/lorevpn-broker
+install -m 0755 "$root/lorevpn-direct" /usr/local/bin/lorevpn-direct
 install -m 0644 "$root/systemd/lorevpn-broker.service" /etc/systemd/system/
 if [[ -d "$root/publish/awg" ]]; then
     install -d -m 0755 /opt/lorevpn/awg

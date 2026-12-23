@@ -194,69 +194,60 @@ func TestDownRemovesEveryBypassRule(t *testing.T) {
 	}
 }
 
-func TestAppPathsAreValidated(t *testing.T) {
-	if _, err := validApps([]string{"/usr/bin/firefox", "/home/user/Games/game.x86_64"}); err != nil {
-		t.Fatal(err)
+func TestDirectSliceRouting(t *testing.T) {
+	ctx := context.Background()
+	var invoked []string
+	var rules string
+	a := &appBypass{uid:"1000", cgroups:t.TempDir(), runtime:t.TempDir()}
+	a.run = func(_ context.Context, name string, args ...string) (string,error) {
+		invoked = append(invoked,name+" "+strings.Join(args," "))
+		if name=="nft" && args[0]=="-f" {
+			raw, err := os.ReadFile(args[1])
+			if err!=nil { t.Fatal(err) }
+			rules=string(raw)
+		}
+		return "",nil
 	}
-	for _, bad := range []string{"firefox", "/usr/bin/../bin/sh", "/usr/bin/x\nrm", ""} {
-		if _, err := validApps([]string{bad}); err == nil {
-			t.Errorf("accepted %q", bad)
+	if err:=a.ensure(ctx,false); err!=nil || len(invoked)!=0 { t.Fatal("ordinary use needs no slice",err) }
+	if err:=a.ensure(ctx,true); err==nil { t.Fatal("missing user slice accepted") }
+	const group="user.slice/user-1000.slice/user@1000.service/lorevpndirect.slice"
+	dir:=filepath.Join(a.cgroups,group)
+	if err:=os.MkdirAll(dir,0755); err!=nil { t.Fatal(err) }
+	if err:=a.ensure(ctx,true); err!=nil { t.Fatal(err) }
+	for _,fragment:=range []string{"meta skuid 1000 socket cgroupv2 level 4 \""+group+"\"", "type route hook output", "counter masquerade", "ct mark set "+bypassMark} {
+		if !strings.Contains(rules,fragment) { t.Fatalf("missing %s in %s",fragment,rules) }
+	}
+	if err:=a.ensure(ctx,true); err!=nil || len(invoked)!=3 { t.Fatal("duplicate setup",invoked) }
+	if err:=os.Rename(dir,dir+".old");err!=nil { t.Fatal(err) }
+	if err:=os.Mkdir(dir,0755);err!=nil {t.Fatal(err)}
+	if err:=a.ensure(ctx,false);err!=nil || len(invoked)!=9 { t.Fatal("stale slice",invoked) }
+	a.stop(ctx)
+	for _,v:=range []string{"-4","-6"} {
+		for _,op:=range []string{"add","del"} {
+			want:="ip "+v+" rule "+op+" fwmark "+bypassMark+" lookup main pref 5209"
+			if !slices.Contains(invoked,want) { t.Fatal(want,invoked) }
 		}
 	}
 }
 
-func TestChosenProgramsMoveIntoTheBypassCgroup(t *testing.T) {
-	root := t.TempDir()
-	cgroups, proc, runtime := filepath.Join(root, "cgroup"), filepath.Join(root, "proc"), filepath.Join(root, "run")
-	for _, dir := range []string{cgroups, proc, runtime} {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatal(err)
-		}
+func TestDirectSetupRollback(t *testing.T) {
+	for _,uid:=range []string{"0","-1","01","1000/../../root","1000\n",""} {
+		if (&appBypass{uid:uid}).group()!="" { t.Fatal(uid) }
 	}
-	if err := os.WriteFile(filepath.Join(cgroups, "cgroup.controllers"), nil, 0644); err != nil {
-		t.Fatal(err)
+	a:=&appBypass{uid:"1000",cgroups:t.TempDir(),runtime:t.TempDir()}
+	if err:=os.MkdirAll(filepath.Join(a.cgroups,a.group()),0755);err!=nil {t.Fatal(err)}
+	deleted:=0
+	a.run=func(_ context.Context,name string,args ...string)(string,error){
+		if name=="ip" && args[2]=="del" { deleted++ }
+		if name=="nft" && args[0]=="-f" {return "",errors.New("nft failure")}
+		return "",nil
 	}
-	process := func(pid, exe, parent string) {
-		dir := filepath.Join(proc, pid)
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(exe, filepath.Join(dir, "exe")); err != nil {
-			t.Fatal(err)
-		}
-		_ = os.WriteFile(filepath.Join(dir, "stat"), []byte(pid+" (x y) S "+parent+" 1 1"), 0644)
-	}
-	process("100", "/opt/game/game", "1")
-	process("200", "/usr/bin/firefox", "1")
-	var invoked []string
-	bypass := &appBypass{runtime: runtime, cgroups: cgroups, proc: proc,
-		run: func(_ context.Context, name string, args ...string) (string, error) {
-			invoked = append(invoked, name+" "+strings.Join(args, " "))
-			return "", nil
-		}}
-	if warning := bypass.start(context.Background(), []string{"/opt/game/game"}); warning != "" {
-		t.Fatal(warning)
-	}
-	moved, err := os.ReadFile(filepath.Join(cgroups, bypassCgroup, "cgroup.procs"))
-	if err != nil || string(moved) != "100" {
-		t.Fatalf("expected the game in the bypass cgroup, got %q %v", moved, err)
-	}
-	rules, _ := os.ReadFile(filepath.Join(runtime, "bypass.nft"))
-	if !strings.Contains(string(rules), `socket cgroupv2 level 1 "lorevpn-bypass"`) || !strings.Contains(string(rules), "masquerade") {
-		t.Fatal("unexpected ruleset", string(rules))
-	}
-	for _, command := range []string{"nft -f " + filepath.Join(runtime, "bypass.nft"),
-		"ip -4 rule add fwmark 0xca6c lookup main pref 5209", "ip -6 rule add fwmark 0xca6c lookup main pref 5209"} {
-		if !slices.Contains(invoked, command) {
-			t.Errorf("missing %q", command)
-		}
-	}
-	bypass.stop(context.Background())
-	if !slices.Contains(invoked, "nft delete table inet lorevpn_bypass") {
-		t.Error("ruleset not removed")
-	}
-	if warning := (&appBypass{runtime: runtime, cgroups: t.TempDir(), proc: proc, run: bypass.run}).start(
-		context.Background(), []string{"/opt/game/game"}); warning != warnAppsSetup {
-		t.Error("expected a warning without cgroup v2")
+	if err:=a.ensure(context.Background(),true);err==nil || deleted!=2 || a.active!=nil {t.Fatal("failed setup not rolled back")}
+}
+
+func TestDirectRulesOutput(t *testing.T) {
+	if file:=os.Getenv("LOREVPN_TEST_RULEFILE"); file!="" {
+		a:=appBypass{uid:"1000"}
+		if err:=os.WriteFile(file,[]byte(a.rules()),0600);err!=nil {t.Fatal(err)}
 	}
 }
