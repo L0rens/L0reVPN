@@ -7,14 +7,16 @@ using Avalonia.Media.Imaging;
 
 namespace LoreVpn.App;
 
-/// <summary>A program whose traffic goes past the VPN.</summary>
+/// <summary>A desktop executable selected by the user.</summary>
 internal sealed record ExcludedProgram(string Path, string Name);
 
-/// <summary>Programs the user chose to run past the VPN (split tunnelling by program).</summary>
+/// <summary>Keep Linux launch profiles separate from former bypass preferences.</summary>
 internal static class SplitAppsList
 {
     public const int MaxPrograms = 64;
-    private static string FilePath => System.IO.Path.Combine(Settings.Data, "split-apps.json");
+    private static string FilePath => System.IO.Path.Combine(Settings.Data,
+        OperatingSystem.IsLinux() ? "vpn-launchers.json" : "split-apps.json");
+    private static StringComparer PathsComparer => OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
     public static List<ExcludedProgram> Load()
     {
@@ -22,7 +24,7 @@ internal static class SplitAppsList
         {
             if (!File.Exists(FilePath)) return [];
             return (JsonSerializer.Deserialize<ExcludedProgram[]>(File.ReadAllText(FilePath)) ?? [])
-                .Where(program => Valid(program.Path)).DistinctBy(program => program.Path, StringComparer.OrdinalIgnoreCase)
+                .Where(program => program is not null && Valid(program.Path) && !string.IsNullOrWhiteSpace(program.Name)).DistinctBy(program => program.Path, PathsComparer)
                 .Take(MaxPrograms).ToList();
         }
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or JsonException)
@@ -64,7 +66,7 @@ internal static class RunningPrograms
         {
             var found = OperatingSystem.IsWindows() ? Windows() : OperatingSystem.IsLinux() ? Linux() : [];
             return found.Where(program => SplitAppsList.Valid(program.Path))
-                .DistinctBy(program => program.Path, StringComparer.OrdinalIgnoreCase)
+                .DistinctBy(program => program.Path, OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase)
                 .OrderBy(program => program.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         }
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -139,9 +141,8 @@ internal static class RunningPrograms
             {
                 exe = new FileInfo(System.IO.Path.Combine(directory, "exe")).LinkTarget ?? "";
                 if (exe.Length == 0 || LinuxIgnored.Contains(System.IO.Path.GetFileName(exe))) continue;
-                // Programs started in the graphical session: they have a display in their environment.
-                var environment = File.ReadAllText(System.IO.Path.Combine(directory, "environ"));
-                if (!environment.Contains("DISPLAY=", StringComparison.Ordinal)) continue;
+                // Only list executable links visible to the desktop user. Never read process environments.
+                if (exe.EndsWith(" (deleted)", StringComparison.Ordinal) || !File.Exists(exe)) continue;
             }
             catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { continue; }
             if (exe.StartsWith("/usr/lib/", StringComparison.Ordinal) && exe.Contains("/libexec", StringComparison.Ordinal)) continue;

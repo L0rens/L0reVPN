@@ -17,15 +17,15 @@ done
 ip addr add 192.0.2.1/24 dev direct
 ip addr add 10.1.0.2/32 dev l0revpn
 ip route add default dev direct
-ip route add default dev l0revpn table 51820
-ip rule add pref 32765 lookup 51820
-ip rule add fwmark 0x4c305650 lookup main pref 5209
-sed "s|user.slice/user-1000.slice/user@1000.service/lorevpndirect.slice|$group/a/b/c|" "$1" | nft -f -
+ip route add default dev l0revpn table 51909
+
+ip rule add fwmark 0x4c305650 lookup 51909 pref 5209
+sed "s|user.slice/user-1000.slice/user@1000.service/lorevpnapps.slice|$group/a/b/c|" "$1" | nft -f -
 send() {
     setpriv --reuid=1000 --regid=1000 --clear-groups python3 -c 'import socket; socket.socket(socket.AF_INET,socket.SOCK_DGRAM).sendto(b"test",("198.51.100.35",12345))'
 }
 check() {
-    nft list chain inet lorevpn_bypass postrouting | grep -q "counter packets $1 "
+    nft list chain inet lorevpn_apps postrouting | grep -q "counter packets $1 "
 }
 send
 check 0
@@ -33,5 +33,5 @@ check 0
 check 1
 send
 check 1
-nft list table inet lorevpn_bypass
+nft list table inet lorevpn_apps
 NS

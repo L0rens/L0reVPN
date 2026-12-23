@@ -30,6 +30,10 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
     /// <summary>Full paths of programs whose traffic bypasses the tunnel.</summary>
     public Func<string[]>? ExcludedApps { get; set; }
 
+    /// <summary>Linux launch scopes, mutually exclusive with global routes and site exclusions.</summary>
+    public bool LinuxAppsOnly { get; set; }
+    public bool ActiveAppsOnly { get; private set; }
+
     /// <summary>The broker can add excluded addresses to a running tunnel (Windows).</summary>
     public bool LiveExclusions { get; set; }
 
@@ -358,7 +362,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 {
                     var node = nodes[index];
                     measured[index] = lease is null || node.Id == lease.ServerId
-                        ? await MeasureLatencyAsync(node, lease, ct) : node;
+                        ? await MeasureLatencyAsync(node, ActiveAppsOnly ? null : lease, ct) : node;
                 });
             await guard.WaitAsync(token);
             try
@@ -450,10 +454,12 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
                 if (lease.DeviceId != device.Id || lease.ServerId != server) throw new IOException("invalid_lease");
                 connected = lease;
                 await RecordAsync(lease, "connect_started", ct);
-                var excluded = Exclusions is null ? null : await Exclusions(ct);
-                var apps = ExcludedApps?.Invoke();
-                await broker.SendAsync(new("up", lease, key, Exclusions: excluded is { Length: > 0 } ? excluded : null,
+                var only = OperatingSystem.IsLinux() && LinuxAppsOnly;
+                var excluded = only || Exclusions is null ? null : await Exclusions(ct);
+                var apps = only ? null : ExcludedApps?.Invoke();
+                await broker.SendAsync(new(only ? "up-selected" : "up", lease, key, Exclusions: excluded is { Length: > 0 } ? excluded : null,
                     Apps: apps is { Length: > 0 } ? apps : null), ct);
+                ActiveAppsOnly = only;
                 sentExclusions = excluded ?? [];
                 // The first check runs soon: before the tunnel the sites were resolved by the provider's DNS,
                 // inside it the browser asks the tunnel's resolver, which may answer with other addresses.
@@ -521,6 +527,7 @@ public sealed class VpnController(ISecretStore secrets, ILocalBroker broker, Htt
     {
         var lease = connected;
         connected = null;
+        ActiveAppsOnly = false;
         if (lease is null) return;
         Api().TunnelHttp?.Dispose();
         Api().TunnelHttp = null;

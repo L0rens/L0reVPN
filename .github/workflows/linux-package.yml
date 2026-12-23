@@ -48,7 +48,7 @@ jobs:
       - name: Read version
         id: version
         run: |
-          version=$(sed -n 's|.*<Version>\(.*\)</Version>.*|\1|p' windows-client/App/LoreVpn.App.csproj | head -n1)
+          version=$(sed -n 's|.*<Version Condition=.*linux-x64[^>]*>\(.*\)</Version>.*|\1|p' windows-client/App/LoreVpn.App.csproj | head -n1)
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -57,7 +57,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y nftables
           (cd linux-client/broker && LOREVPN_TEST_RULEFILE="$RUNNER_TEMP/direct.nft" go test -race ./...)
-          sudo bash linux-client/test-direct.sh "$RUNNER_TEMP/direct.nft"
+          sudo bash linux-client/test-apps.sh "$RUNNER_TEMP/direct.nft"
           dotnet test windows-client/Tests/LoreVpn.Tests.csproj -c Release
 
       - name: Build the broker
@@ -86,7 +86,7 @@ jobs:
         run: |
           package=dist/L0reVPN-Linux-x64
           mkdir -p "$package"
-          cp -r linux-client/install.sh linux-client/lorevpn-direct linux-client/uninstall.sh linux-client/fix-broker-access.sh \
+          cp -r linux-client/install.sh linux-client/lorevpn-run linux-client/uninstall.sh linux-client/fix-broker-access.sh \
               linux-client/systemd linux-client/publish "$package/"
           tar -czf L0reVPN-Linux-x64.tar.gz -C dist L0reVPN-Linux-x64
           ls -la L0reVPN-Linux-x64.tar.gz

@@ -30,7 +30,7 @@ public static class DesktopTestApp
     }
 }
 
-public sealed class DesktopViewTests
+public sealed partial class DesktopViewTests
 {
     [AvaloniaFact]
     public void StartsInTheLocalizedSignInView()

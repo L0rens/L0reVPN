@@ -13,7 +13,7 @@ using Rectangle = Avalonia.Controls.Shapes.Rectangle;
 
 namespace LoreVpn.App;
 
-internal sealed class MainWindow : Window
+internal sealed partial class MainWindow : Window
 {
     /// <summary>Palette of the current colour scheme; every view is rebuilt from it on each draw.</summary>
     private static Palette P = Palette.Dark;
@@ -66,7 +66,8 @@ internal sealed class MainWindow : Window
         this.controller = controller;
         controller.AutoReconnect = AutoReconnectSetting.Enabled;
         controller.Exclusions = SplitTunnelList.ResolveAsync;
-        controller.ExcludedApps = null; // Existing program preferences stay on disk while the feature is paused.
+        controller.ExcludedApps = null;
+        controller.LinuxAppsOnly = OperatingSystem.IsLinux() && File.Exists(OnlyAppsFile);
         controller.LiveExclusions = OperatingSystem.IsWindows();
         address = Settings.Origin;
         Title = "L0reVPN";
@@ -311,6 +312,7 @@ internal sealed class MainWindow : Window
 
     private (string Text, Color Color) StageLook() => view.Stage switch
     {
+        VpnStage.Connected when controller.ActiveAppsOnly => ("Только приложения", P.Accent),
         VpnStage.Connected => ("Защищено", P.Good),
         VpnStage.Connecting or VpnStage.Reconnecting => ("Подключение…", P.Accent),
         VpnStage.Disconnecting => ("Отключение…", P.Accent),
@@ -541,6 +543,7 @@ internal sealed class MainWindow : Window
         var active = subscription?.Active == true;
         var heading = view.Stage switch
         {
+            VpnStage.Connected when controller.ActiveAppsOnly => "VPN для приложений",
             VpnStage.Connected => "VPN подключён",
             VpnStage.Connecting => "Подключаемся…",
             VpnStage.Disconnecting => "Отключаемся…",
@@ -570,7 +573,7 @@ internal sealed class MainWindow : Window
         var vipChip = StateChip(active ? "VIP активен" : "Нет VIP", active ? P.Good : P.Warn, active ? P.GoodSoft : P.WarnSoft);
         vipChip.Margin = new Thickness(0, 0, 5, 4);
         chips.Children.Add(vipChip);
-        var bypassing = SplitTunnelList.Load().Count;
+        var bypassing = (Connected ? controller.ActiveAppsOnly : controller.LinuxAppsOnly) ? 0 : SplitTunnelList.Load().Count;
         if (active && bypassing > 0)
         {
             var splitChip = new Border
@@ -1012,7 +1015,7 @@ internal sealed class MainWindow : Window
         var actions = new StackPanel { Spacing = 5 };
         actions.Children.Add(Label("Аккаунт", 24, B(P.Text), true));
         actions.Children.Add(AccountRow());
-        var split = SplitTunnelList.Load().Count;
+        var split = controller.LinuxAppsOnly ? 0 : SplitTunnelList.Load().Count;
         actions.Children.Add(MenuItem(SplitPath, split == 0 ? "Раздельный туннель" : $"Раздельный туннель · {split}", () =>
         {
             screen = "split";
@@ -1040,6 +1043,7 @@ internal sealed class MainWindow : Window
 
     private Control DrawSplit()
     {
+        var only = controller.LinuxAppsOnly;
         var sites = SplitTunnelList.Load();
         var page = new Grid { RowDefinitions = new("Auto,*,Auto"), RowSpacing = 10 };
 
@@ -1047,7 +1051,7 @@ internal sealed class MainWindow : Window
         var heading = Label("Раздельный туннель", 17, B(P.Text), true);
         heading.VerticalAlignment = VerticalAlignment.Center;
         header.Children.Add(heading);
-        var count = Tech($"САЙТЫ / {sites.Count}", 12, B(P.Accent));
+        var count = Tech(only ? "ТОЛЬКО ПРИЛОЖЕНИЯ" : $"САЙТЫ / {sites.Count}", 12, B(P.Accent));
         count.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(count, 1);
         header.Children.Add(count);
@@ -1062,19 +1066,34 @@ internal sealed class MainWindow : Window
         header.Children.Add(back);
         page.Children.Add(header);
 
-        var content = SitesPane(sites);
+        Control content = SitesPane(sites);
+        if (OperatingSystem.IsLinux())
+        {
+            var modes = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            var full = Button("Весь трафик", () => ChangeMode(false), !only);
+            var apps = Button("Только приложения", () => ChangeMode(true), only);
+            apps.Name = "LinuxAppsOnly";
+            modes.Children.Add(full);
+            modes.Children.Add(apps);
+            var rows = new Grid { RowDefinitions = new("Auto,*"), RowSpacing = 12 };
+            rows.Children.Add(modes);
+            var pane = only ? LinuxAppsPane() : content;
+            Grid.SetRow(pane, 1);
+            rows.Children.Add(pane);
+            content = rows;
+        }
         Grid.SetRow(content, 1);
         page.Children.Add(content);
 
         var footer = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 10 };
         var excluded = sites.Count;
-        var note = Label(excluded > 0
+        var note = Label(only ? "Системный DNS остаётся прежним. При отключении VPN приложения могут выйти в сеть напрямую." : excluded > 0
             ? "Пока список не пуст, kill-switch выключен."
-            : "Весь трафик идёт через VPN, kill-switch включён.", 11, B(excluded > 0 ? P.Warn : P.Muted));
+            : "Весь трафик идёт через VPN, kill-switch включён.", 11, B(only || excluded > 0 ? P.Warn : P.Muted));
         ToolTip.SetTip(note, "Изменения применяются при следующем подключении или по кнопке «Применить сейчас».");
         note.VerticalAlignment = VerticalAlignment.Center;
         footer.Children.Add(note);
-        if (Connected)
+        if (Connected && !only)
         {
             var apply = Button("Применить сейчас", () => DoAsync(() => controller.ReconnectAsync(lifetime.Token)));
             apply.HorizontalAlignment = HorizontalAlignment.Right;

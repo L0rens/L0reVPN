@@ -17,13 +17,14 @@ import (
 type broker struct {
 	mu      sync.Mutex
 	network network
-	apps    *appBypass
+	apps    *appRouting
 	expiry  time.Time
+	selected bool
 }
 
-func (b *broker) bypass() *appBypass {
+func (b *broker) routing() *appRouting {
 	if b.apps == nil {
-		b.apps = &appBypass{run: b.network.run, runtime: b.network.runtime, cgroups: "/sys/fs/cgroup", uid: os.Getenv("LOREVPN_DESKTOP_UID")}
+		b.apps = &appRouting{run: b.network.run, runtime: b.network.runtime, cgroups: "/sys/fs/cgroup", uid: os.Getenv("LOREVPN_DESKTOP_UID")}
 	}
 	return b.apps
 }
@@ -34,9 +35,12 @@ func (b *broker) apply(ctx context.Context, req request) (string, error) {
 	defer b.mu.Unlock()
 	now := time.Now()
 	switch req.Action {
-	case "direct":
-		return "", b.bypass().ensure(ctx, true)
-	case "up":
+	case "selected":
+		if !b.selected || !b.expiry.After(now) {
+			return "",errors.New("connect in apps-only mode first")
+		}
+		return "", b.routing().ensure(ctx, true)
+	case "up", "up-selected":
 		if err := validateTunnel(req.Lease, req.PrivateKey, now); err != nil {
 			return "", err
 		}
@@ -45,19 +49,29 @@ func (b *broker) apply(ctx context.Context, req request) (string, error) {
 			return "", err
 		}
 		if len(req.Apps) != 0 {
-			return "", errors.New("use lorevpn-direct for per-application routing")
+			return "", errors.New("use lorevpn-run for per-application routing")
 		}
-		// If a direct application is already running, install exclusions before
-		// switching the default route. Keep them across tunnel reconnects.
-		if err := b.bypass().ensure(ctx, false); err != nil {
-			return "", err
+		selected := req.Action == "up-selected"
+		if selected && len(exclusions) != 0 {
+			return "",errors.New("incompatible split modes")
 		}
 		b.expiry = req.Lease.LeaseExpires
-		if err := b.network.up(ctx, req.Lease, req.PrivateKey, exclusions); err != nil {
+		b.selected = false
+		b.routing().stop(ctx)
+		if selected {
+			err = b.network.upSelected(ctx,req.Lease,req.PrivateKey)
+			if err == nil {
+				err = b.routing().ensure(ctx,false)
+			}
+		} else {
+			err = b.network.up(ctx, req.Lease, req.PrivateKey, exclusions)
+		}
+		if err != nil {
 			b.expiry = now
 			b.cleanup()
 			return "", err
 		}
+		b.selected = selected
 		return "", nil
 	case "renew":
 		if b.expiry.IsZero() || !b.expiry.After(now) || !validExpiry(req.ExpiresAt, now) {
@@ -65,6 +79,8 @@ func (b *broker) apply(ctx context.Context, req request) (string, error) {
 		}
 		b.expiry = req.ExpiresAt
 	case "down":
+		b.selected=false
+		b.routing().stop(ctx)
 		if err := b.network.down(ctx); err != nil {
 			b.expiry = now
 			return "", err
@@ -79,6 +95,8 @@ func (b *broker) apply(ctx context.Context, req request) (string, error) {
 func (b *broker) cleanup() {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
+	b.selected=false
+	b.routing().stop(ctx)
 	if err := b.network.down(ctx); err != nil {
 		log.Print("Tunnel cleanup failed")
 		return
@@ -130,8 +148,8 @@ func (b *broker) serveConnection(ctx context.Context, stream net.Conn) {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "--direct" {
-		if err := launchDirect(os.Args[2:]); err != nil {
+	if len(os.Args) > 1 && os.Args[1] == "--selected" {
+		if err := launchSelected(os.Args[2:]); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -146,7 +164,7 @@ func main() {
 	device := network{runtime: *root, mode: *mode, run: runCommand}
 	startup, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	err := device.down(startup)
-	(&appBypass{run: runCommand, runtime: *root, cgroups: "/sys/fs/cgroup", uid: os.Getenv("LOREVPN_DESKTOP_UID")}).stop(startup)
+	(&appRouting{run: runCommand, runtime: *root, cgroups: "/sys/fs/cgroup", uid: os.Getenv("LOREVPN_DESKTOP_UID")}).stop(startup)
 	cancel()
 	if err != nil {
 		log.Fatal("Existing VPN tunnel could not be removed")

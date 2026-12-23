@@ -147,6 +147,29 @@ func (n network) up(ctx context.Context, spec *lease, key string, exclusions []n
 	return n.waitHandshake(ctx, spec.ServerKey, tool)
 }
 
+// An explicit numeric Table prevents wg-quick/awg-quick from installing their
+// global default policy or DNS. Nobody uses this table until the app mark matches.
+func (n network) upSelected(ctx context.Context, spec *lease, key string) error {
+	if err := n.down(ctx); err != nil {return err}
+	mode,quick,tool := "select-awg","awg-quick","awg"
+	if spec.Amnezia==nil { mode,quick,tool="select-wg","wg-quick","wg" }
+	config,marker:=n.paths()
+	data:=strings.Replace(renderConfig(spec,key,false),"[Interface]\n","[Interface]\nTable = "+appRoutes+"\n",1)
+	if err:=os.WriteFile(config,[]byte(data),0600);err!=nil {return err}
+	if err:=os.WriteFile(marker,[]byte(mode),0600);err!=nil {
+		_ = os.Remove(config)
+		return err
+	}
+	if _,err:=n.run(ctx,quick,"up",config);err!=nil {return fmt.Errorf("%w: %s up",errTunnelSetup,quick)}
+	for _,v:=range []string{"-4","-6"} {
+		routes,err:=n.run(ctx,"ip",v,"route","show","table",appRoutes,"default")
+		if err!=nil || !strings.Contains(routes,"default dev "+tunnelName) {
+			return fmt.Errorf("%w: missing app route",errTunnelSetup)
+		}
+	}
+	return n.waitHandshake(ctx,spec.ServerKey,tool)
+}
+
 func (n network) waitHandshake(ctx context.Context, key, tool string) error {
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
@@ -182,12 +205,14 @@ func (n network) down(ctx context.Context) error {
 		return err
 	}
 	switch string(mode) {
-	case "resolved", "amneziawg":
+	case "resolved", "amneziawg", "select-awg", "select-wg":
 		quick, tool := "wg-quick", "wg"
-		if string(mode) == "amneziawg" {
+		if string(mode) == "amneziawg" || string(mode) == "select-awg" {
 			quick, tool = "awg-quick", "awg"
 		}
-		_, _ = n.run(ctx, "resolvectl", "revert", tunnelName)
+		if !strings.HasPrefix(string(mode), "select-") {
+			_, _ = n.run(ctx, "resolvectl", "revert", tunnelName)
+		}
 		if _, err = n.run(ctx, quick, "down", config); err != nil {
 			output, check := n.run(ctx, tool, "show", "interfaces")
 			if check != nil || containsName(output) {

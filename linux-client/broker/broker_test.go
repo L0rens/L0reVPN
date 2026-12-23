@@ -194,11 +194,11 @@ func TestDownRemovesEveryBypassRule(t *testing.T) {
 	}
 }
 
-func TestDirectSliceRouting(t *testing.T) {
+func TestSelectedSliceRouting(t *testing.T) {
 	ctx := context.Background()
 	var invoked []string
 	var rules string
-	a := &appBypass{uid:"1000", cgroups:t.TempDir(), runtime:t.TempDir()}
+	a := &appRouting{uid:"1000", cgroups:t.TempDir(), runtime:t.TempDir()}
 	a.run = func(_ context.Context, name string, args ...string) (string,error) {
 		invoked = append(invoked,name+" "+strings.Join(args," "))
 		if name=="nft" && args[0]=="-f" {
@@ -210,31 +210,31 @@ func TestDirectSliceRouting(t *testing.T) {
 	}
 	if err:=a.ensure(ctx,false); err!=nil || len(invoked)!=0 { t.Fatal("ordinary use needs no slice",err) }
 	if err:=a.ensure(ctx,true); err==nil { t.Fatal("missing user slice accepted") }
-	const group="user.slice/user-1000.slice/user@1000.service/lorevpndirect.slice"
+	const group="user.slice/user-1000.slice/user@1000.service/lorevpnapps.slice"
 	dir:=filepath.Join(a.cgroups,group)
 	if err:=os.MkdirAll(dir,0755); err!=nil { t.Fatal(err) }
 	if err:=a.ensure(ctx,true); err!=nil { t.Fatal(err) }
-	for _,fragment:=range []string{"meta skuid 1000 socket cgroupv2 level 4 \""+group+"\"", "type route hook output", "counter masquerade", "ct mark set "+bypassMark} {
+	for _,fragment:=range []string{"meta skuid 1000 socket cgroupv2 level 4 \""+group+"\"", "type route hook output", "counter masquerade", "ct mark set "+appMark} {
 		if !strings.Contains(rules,fragment) { t.Fatalf("missing %s in %s",fragment,rules) }
 	}
-	if err:=a.ensure(ctx,true); err!=nil || len(invoked)!=3 { t.Fatal("duplicate setup",invoked) }
+	if err:=a.ensure(ctx,true); err!=nil || len(invoked)!=4 { t.Fatal("duplicate setup",invoked) }
 	if err:=os.Rename(dir,dir+".old");err!=nil { t.Fatal(err) }
 	if err:=os.Mkdir(dir,0755);err!=nil {t.Fatal(err)}
-	if err:=a.ensure(ctx,false);err!=nil || len(invoked)!=9 { t.Fatal("stale slice",invoked) }
+	if err:=a.ensure(ctx,false);err!=nil || len(invoked)!=10 { t.Fatal("stale slice",invoked) }
 	a.stop(ctx)
 	for _,v:=range []string{"-4","-6"} {
 		for _,op:=range []string{"add","del"} {
-			want:="ip "+v+" rule "+op+" fwmark "+bypassMark+" lookup main pref 5209"
+			want:="ip "+v+" rule "+op+" fwmark "+appMark+" lookup 51909 pref 5209"
 			if !slices.Contains(invoked,want) { t.Fatal(want,invoked) }
 		}
 	}
 }
 
-func TestDirectSetupRollback(t *testing.T) {
+func TestSelectedSetupRollback(t *testing.T) {
 	for _,uid:=range []string{"0","-1","01","1000/../../root","1000\n",""} {
-		if (&appBypass{uid:uid}).group()!="" { t.Fatal(uid) }
+		if (&appRouting{uid:uid}).group()!="" { t.Fatal(uid) }
 	}
-	a:=&appBypass{uid:"1000",cgroups:t.TempDir(),runtime:t.TempDir()}
+	a:=&appRouting{uid:"1000",cgroups:t.TempDir(),runtime:t.TempDir()}
 	if err:=os.MkdirAll(filepath.Join(a.cgroups,a.group()),0755);err!=nil {t.Fatal(err)}
 	deleted:=0
 	a.run=func(_ context.Context,name string,args ...string)(string,error){
@@ -245,9 +245,31 @@ func TestDirectSetupRollback(t *testing.T) {
 	if err:=a.ensure(context.Background(),true);err==nil || deleted!=2 || a.active!=nil {t.Fatal("failed setup not rolled back")}
 }
 
-func TestDirectRulesOutput(t *testing.T) {
+func TestSelectedRulesOutput(t *testing.T) {
 	if file:=os.Getenv("LOREVPN_TEST_RULEFILE"); file!="" {
-		a:=appBypass{uid:"1000"}
+		a:=appRouting{uid:"1000"}
 		if err:=os.WriteFile(file,[]byte(a.rules()),0600);err!=nil {t.Fatal(err)}
+	}
+}
+
+func TestOnlySelectedNeverInstallsGlobalVPN(t *testing.T) {
+	for _,awg:=range []bool{false,true} {
+		spec,key:=testLease(time.Now().Add(time.Minute))
+		if awg { spec.Amnezia=&amneziaProfile{Jc:1,H1:6,H2:7,H3:8,H4:9} }
+		n:=network{runtime:t.TempDir(),run:func(ctx context.Context,name string,args ...string)(string,error){
+			cmd:=name+" "+strings.Join(args," ")
+			if name=="resolvectl" || name=="nmcli" || strings.Contains(cmd,"rule add") {t.Fatal(cmd)}
+			if name=="awg" || name=="wg" {return spec.ServerKey+" 100",nil}
+			if strings.Contains(cmd,"route show table 51909") { return "default dev l0revpn scope link",nil }
+			return "",nil
+		}}
+		ctx:=context.Background()
+		b:=broker{network:n,apps:&appRouting{uid:"1000",runtime:n.runtime,cgroups:t.TempDir(),run:n.run}}
+		if _,err:=b.apply(ctx,request{Action:"selected"});err==nil {t.Fatal("launch without VPN")}
+		if _,err:=b.apply(ctx,request{Action:"up-selected",Lease:spec,PrivateKey:key});err!=nil {t.Fatal(err)}
+		cfg,_:=n.paths()
+		buf,err:=os.ReadFile(cfg)
+		if err!=nil || !strings.Contains(string(buf),"Table = 51909\n") || strings.Contains(string(buf),"DNS =") {t.Fatal("global routing")}
+		if _,err:=b.apply(ctx,request{Action:"down"});err!=nil || b.selected {t.Fatal(err)}
 	}
 }

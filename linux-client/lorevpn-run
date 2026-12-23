@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 if (( EUID == 0 || $# == 0 )); then
-    echo 'Usage: lorevpn-direct PROGRAM [ARGS...] (as desktop user)' >&2
+    echo 'Usage: lorevpn-run PROGRAM [ARGS...] (as desktop user)' >&2
     exit 2
 fi
 # Scope mode preserves the launcher environment and working directory.
@@ -9,4 +9,4 @@ options=()
 if systemd-run --help | grep -q -- '--expand-environment'; then
     options+=(--expand-environment=no)
 fi
-exec systemd-run --user --scope --quiet --slice=lorevpndirect.slice "${options[@]}" -- /usr/local/libexec/lorevpn-broker --direct "$@"
+exec systemd-run --user --scope --quiet --slice=lorevpnapps.slice "${options[@]}" -- /usr/local/libexec/lorevpn-broker --selected "$@"
