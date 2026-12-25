@@ -180,6 +180,7 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
             screen == "settings" -> LazyColumn(content, verticalArrangement = Arrangement.spacedBy(11.dp)) {
                 item {
                     Text("Настройки", style = MaterialTheme.typography.headlineMedium)
+                    Mono("L0reVPN / " + BuildConfig.VERSION_NAME)
                     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Eye()

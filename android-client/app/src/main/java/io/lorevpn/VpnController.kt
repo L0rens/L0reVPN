@@ -255,7 +255,10 @@ internal class VpnController(private val app: Application) {
      * An expired session or VIP still takes effect.
      */
     fun refreshQuietly() = scope.launch {
-        exclusive.withLock {
+        if (!exclusive.tryLock()) return@launch
+        try {
+            val service = api ?: return@launch
+            service.attempt = ConnectAttempt(System.nanoTime() + 4_000_000_000L)
             try {
                 loadCatalog()
                 if (state.value.error == NO_CONNECTION) stateFlow.update { it.copy(error = null) }
@@ -265,7 +268,11 @@ internal class VpnController(private val app: Application) {
                 val api = failure as? ApiFailure
                 if (api != null && (api.code == 401 || api.detail.startsWith("vip_"))) applyFailure(failure)
                 else note("background_refresh ${api?.let { "${it.code}_${it.detail}" } ?: failure.javaClass.simpleName}")
+            } finally {
+                service.attempt = null
             }
+        } finally {
+            exclusive.unlock()
         }
     }
 

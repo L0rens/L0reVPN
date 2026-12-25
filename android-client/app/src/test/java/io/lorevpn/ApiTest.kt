@@ -73,6 +73,12 @@ class ApiTest {
             assertFalse(credentials.has("email"))
             assertEquals(listOf("refresh-one"), records.values.toList())
 
+            api.attempt = ConnectAttempt(System.nanoTime() - 1)
+            assertEquals("connection_timeout", assertThrows(ApiFailure::class.java) {
+                api.authorized("servers")
+            }.detail)
+            assertEquals(1, server.requestCount)
+            api.attempt = null
             server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"authentication_required"}"""))
             server.enqueue(MockResponse().setBody("""{"access_token":"second","refresh_token":"refresh-two"}"""))
             server.enqueue(MockResponse().setBody("""[

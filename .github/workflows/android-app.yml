@@ -2,7 +2,7 @@ name: Android app
 
 on:
   push:
-    branches: [main]
+    branches: [main, fix/android-quick-connect]
     paths:
       - 'deploy/api-endpoints.txt'
       - 'tools/api-addresses.sh'
@@ -85,7 +85,16 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs L0reVPN-Android.apk
           rm -f "$ANDROID_KEYSTORE_FILE"
 
+      - name: Save verified APK for the Android fix
+        if: github.ref == 'refs/heads/fix/android-quick-connect'
+        uses: actions/upload-artifact@v4
+        with:
+          name: L0reVPN-Android-${{ steps.version.outputs.name }}
+          path: L0reVPN-Android.apk
+          if-no-files-found: error
+
       - name: Publish release android-latest
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           NAME: ${{ steps.version.outputs.name }}
