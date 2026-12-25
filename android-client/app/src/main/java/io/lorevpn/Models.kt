@@ -46,8 +46,6 @@ internal data class VpnState(
     val autoReconnect: Boolean = true,
     /** Number of apps that bypass the VPN (split tunnelling). */
     val excludedApps: Int = 0,
-    val reportBusy: Boolean = false,
-    val reportStatus: String? = null,
 )
 
 /** A launchable app the user can route past the VPN. */
@@ -72,7 +70,6 @@ internal data class Lease(val server: String, val device: String, val endpoint: 
     }
 }
 
-internal const val MAX_ATTEMPTS = 3
 
 internal fun heartbeatRequiresReconnect(old: Lease, endpoint: String, key: String) =
     old.endpoint != endpoint || old.serverKey != key

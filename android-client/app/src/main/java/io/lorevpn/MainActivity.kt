@@ -140,7 +140,7 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
         text = { Text(when (legal) {
             "Условия использования" -> "Используйте VPN только с разрешённым аккаунтом. Соблюдайте законы, применимые в вашей стране и стране узла. Спам и вмешательство в чужие системы запрещены. За условиями обслуживания обращайтесь к администратору."
             "Конфиденциальность" -> "Сервис хранит данные аккаунта, устройства и события подключения для работы VPN. Содержимое трафика не сохраняется. Приватный ключ устройства защищён Android Keystore."
-            else -> "L0reVPN ${BuildConfig.VERSION_NAME}. За помощью обращайтесь к администратору сервиса."
+            else -> "L0reVPN ${BuildConfig.VERSION_NAME}"
         }) },
         confirmButton = { TextButton(onClick = { legal = null }) { Text("Закрыть") } },
     )
@@ -352,7 +352,10 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
                     }
                     if (state.retryAt != null && !connected) OutlinedButton(onClick = { controller.disconnect() },
                         modifier = Modifier.fillMaxWidth()) { Text("Остановить автоповтор") }
-                    if (state.vip == "active") Button(
+                    if (state.stage == Stage.Connecting || state.stage == Stage.Reconnecting) {
+                        OutlinedButton(onClick = { controller.cancelConnection() },
+                            modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Отменить") }
+                    } else if (state.vip == "active") Button(
                         onClick = { if (connected) controller.disconnect() else connect() },
                         enabled = !inProgress && (connected || state.nodes.any { it.id == state.selected && it.status == "online" }),
                         modifier = Modifier.fillMaxWidth().height(48.dp),
@@ -365,7 +368,7 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Серверы", style = MaterialTheme.typography.titleLarge)
                 Mono("${state.nodes.count { it.status == "online" }}/${state.nodes.size} онлайн")
-                IconButton(onClick = { controller.refresh() }) { Icon(Icons.Default.Refresh, contentDescription = "Обновить серверы") }
+                IconButton(enabled = !inProgress, onClick = { controller.refresh() }) { Icon(Icons.Default.Refresh, contentDescription = "Обновить серверы") }
             }
             if (state.nodes.isEmpty()) Text(if (state.vip == "active") "Доступных серверов пока нет." else "Обратитесь к администратору для активации VIP.")
         }

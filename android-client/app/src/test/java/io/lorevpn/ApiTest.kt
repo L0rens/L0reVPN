@@ -11,6 +11,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ApiTest {
+    @Test fun connectionUsesOneDeadlineAcrossCalls() {
+        val attempt = ConnectAttempt()
+        val first = attempt.remaining()
+        val call = OkHttpClient().newCall(okhttp3.Request.Builder().url("https://example.org").build())
+        attempt.bind(call)
+        assertTrue(call.timeout().timeoutNanos() in 1L..first)
+        attempt.cancel()
+        assertTrue(call.isCanceled())
+        assertEquals("connection_cancelled", assertThrows(ApiFailure::class.java) { attempt.remaining() }.detail)
+        assertEquals("connection_timeout", assertThrows(ApiFailure::class.java) {
+            ConnectAttempt(System.nanoTime() - 1).remaining()
+        }.detail)
+    }
+
     @Test fun restoreOnlyOnTransportOrNodeFailure() {
         assertTrue(canRestoreTunnel(ApiFailure(503, "tunnel_no_handshake")))
         assertTrue(canRestoreTunnel(java.net.SocketTimeoutException()))

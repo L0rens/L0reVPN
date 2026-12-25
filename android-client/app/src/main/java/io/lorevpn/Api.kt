@@ -39,10 +39,35 @@ internal fun canRestoreTunnel(failure: Exception): Boolean = when (failure) {
     else -> false
 }
 
+// One monotonic budget shared across all requests of a connection attempt.
+internal class ConnectAttempt(private val end: Long = System.nanoTime() + 15_000_000_000L) {
+    @Volatile var cancelled = false
+        private set
+    @Volatile private var current: okhttp3.Call? = null
+
+    fun cancel() {
+        cancelled = true
+        current?.cancel()
+    }
+
+    fun remaining(): Long {
+        if (cancelled) throw ApiFailure(499, "connection_cancelled")
+        return (end - System.nanoTime()).also {
+            if (it <= 0) throw ApiFailure(503, "connection_timeout")
+        }
+    }
+
+    fun bind(call: okhttp3.Call) {
+        current = call
+        call.timeout().timeout(remaining(), TimeUnit.NANOSECONDS)
+    }
+}
+
 internal class Api(
     private val vault: CredentialStore, val origin: HttpUrl,
     private val client: OkHttpClient = apiClient(origin),
 ) {
+    @Volatile var attempt: ConnectAttempt? = null
     private var access: String? = null
     private val json = "application/json".toMediaType()
     private val credential = "refresh:${origin}"
@@ -107,7 +132,11 @@ internal class Api(
             .header("X-VPN-Amneziawg", "1")
         if (accessToken != null) request.header("Authorization", "Bearer $accessToken")
         if (clientSession != null) request.header("X-Client-Session", clientSession)
-        client.newCall(request.build()).execute().use { response ->
+        val call = client.newCall(request.build())
+        if (path == "connections/disconnect" || path == "connections/events") {
+            call.timeout().timeout(minOf(attempt?.remaining() ?: Long.MAX_VALUE, 1_500_000_000L), TimeUnit.NANOSECONDS)
+        } else attempt?.bind(call)
+        call.execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val detail = runCatching { JSONObject(text).getString("detail") }.getOrDefault("request_failed")

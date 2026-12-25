@@ -30,7 +30,6 @@ class ContractTest {
         assertFalse(heartbeatRequiresReconnect(lease, lease.endpoint, lease.serverKey))
         assertTrue(heartbeatRequiresReconnect(lease, "updated.vpn.test:51820", lease.serverKey))
         assertTrue(heartbeatRequiresReconnect(lease, lease.endpoint, "new"))
-        assertEquals(3, MAX_ATTEMPTS)
     }
 
     @Test fun onlyCanonicalManagedEndpointsBypassDns() {

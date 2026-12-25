@@ -1,5 +1,7 @@
 name: Android UI checks
 on:
+  push:
+    branches: [fix/android-quick-connect]
   pull_request:
     paths:
       - 'android-client/**'
@@ -40,3 +42,8 @@ jobs:
           gradle --no-daemon testDebugUnitTest assembleDebug
           -PvpnApiUrl=https://lorevpn.top/api
           "-PvpnApiAddresses=${{ steps.api.outputs.addresses }}"
+
+      - name: Check Android menu and feedback removal
+        run: |
+          cd android-client/app/src/main/java/io/lorevpn
+          if grep -nE '"(Помощь|Данные|Сообщить о проблеме)"|sendReport\(' *.kt; then exit 1; fi
