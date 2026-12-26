@@ -357,10 +357,10 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
                     if (state.retryAt != null && !connected) OutlinedButton(onClick = { controller.disconnect() },
                         modifier = Modifier.fillMaxWidth()) { Text("Остановить автоповтор") }
                     if (state.vip == "active") Button(
-                        onClick = { if (connected) controller.disconnect() else connect() },
-                        enabled = !inProgress && (connected || state.nodes.any { it.id == state.selected && it.status == "online" }),
+                        onClick = { if (connected || inProgress) controller.disconnect() else connect() },
+                        enabled = state.stage != Stage.Disconnecting && (connected || inProgress || state.nodes.any { it.id == state.selected && it.status == "online" }),
                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) { Text(if (connected) "Отключиться" else "Подключиться") }
+                    ) { Text(if (connected) "Отключиться" else if (inProgress) "Отменить" else "Подключиться") }
                 }
             }
         }
