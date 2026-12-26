@@ -70,12 +70,14 @@ internal class Api(
         vault.write(credential, null)
     }
 
+    fun cancelPending() = client.dispatcher.cancelAll()
+
     @Synchronized
     fun authorized(path: String, data: JSONObject? = null, method: String = if (data == null) "GET" else "POST",
-                   clientSession: String? = null): Any {
+                   clientSession: String? = null, timeoutSeconds: Long? = null): Any {
         if (access == null) refresh()
         try {
-            return send(path, data, method, access, clientSession)
+            return send(path, data, method, access, clientSession, timeoutSeconds)
         } catch (failure: ApiFailure) {
             if (failure.code != 401) throw failure
             try {
@@ -84,7 +86,7 @@ internal class Api(
                 if (refreshFailure.code == 401) clear()
                 throw refreshFailure
             }
-            return send(path, data, method, access, clientSession)
+            return send(path, data, method, access, clientSession, timeoutSeconds)
         }
     }
 
@@ -99,7 +101,7 @@ internal class Api(
     }
 
     private fun send(path: String, body: JSONObject?, method: String = if (body == null) "GET" else "POST",
-                     accessToken: String? = null, clientSession: String? = null): Any {
+                     accessToken: String? = null, clientSession: String? = null, timeoutSeconds: Long? = null): Any {
         val url = origin.newBuilder().addPathSegments(path).build()
         val request = Request.Builder().url(url)
             .method(method, body?.toString()?.toRequestBody(json) ?: if (method == "POST") "{}".toRequestBody(json) else null)
@@ -107,7 +109,9 @@ internal class Api(
             .header("X-VPN-Amneziawg", "1")
         if (accessToken != null) request.header("Authorization", "Bearer $accessToken")
         if (clientSession != null) request.header("X-Client-Session", clientSession)
-        client.newCall(request.build()).execute().use { response ->
+        val call = client.newCall(request.build())
+        if (timeoutSeconds != null) call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
+        call.execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val detail = runCatching { JSONObject(text).getString("detail") }.getOrDefault("request_failed")
