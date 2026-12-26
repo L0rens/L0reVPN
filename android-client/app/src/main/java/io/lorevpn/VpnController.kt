@@ -302,41 +302,31 @@ internal class VpnController(private val app: Application) {
         stateFlow.update { it.copy(error = "Android не разрешил VPN. Подтвердите запрос при подключении.") }
     }
 
-    fun connect() = submit {
+    fun connect() {
+        val server = state.value.selected ?: return
         emergencyStopped = false
-        val server = state.value.selected ?: throw ApiFailure(503, "server_unavailable")
-        wanted = server
-        cancelRetry()
-        val previous = active?.server
-        if (previous == server) return@submit
-        if (previous != null) {
-            stateFlow.update { it.copy(selected = previous) }
-            loadCatalog()
-            if (active == null) return@submit
-            if (state.value.nodes.none { it.id == server && it.status == "online" }) {
-                stateFlow.update { it.copy(selected = previous, error = "Новый узел недоступен. Остались на прежнем.") }
-                return@submit
-            }
-        }
-        latencyProbe?.cancel()
-        stopActive()
-        try {
-            startMonitor()
-            try {
-                connectWithRetry(server, switching = previous != null)
-            } catch (failure: Exception) {
-                if (previous == null || !canRestoreTunnel(failure)) throw failure
-                attemptedDown()
-                connectWithRetry(previous, reconnect = true)
-                stateFlow.update { it.copy(error = "Смена узла не удалась. Вернулись на прежний.") }
-            }
-            heartbeat = scope.launch { heartbeatLoop() }
-            wanted = active?.server ?: server
-        } catch (failure: Exception) {
+        submit {
+            if (emergencyStopped) return@submit
+            wanted = server
+            cancelRetry()
+            val previous = active?.server
+            if (previous == server) return@submit
+            latencyProbe?.cancel()
+            stateFlow.update { it.copy(stage = Stage.Connecting) }
             stopActive()
-            runCatching { loadCatalog() }
-            if (recoverable(failure)) scheduleRetry() else wanted = null
-            throw failure
+            try {
+                startMonitor()
+                connectWithRetry(server, switching = previous != null)
+                if (emergencyStopped) return@submit
+                heartbeat = scope.launch { heartbeatLoop() }
+                wanted = server
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                stopActive()
+                if (!emergencyStopped && recoverable(failure)) scheduleRetry() else wanted = null
+                throw failure
+            }
         }
     }
 
@@ -460,12 +450,12 @@ internal class VpnController(private val app: Application) {
 
     private suspend fun connectWithRetry(server: String, reconnect: Boolean = false, switching: Boolean = false) {
         var last: Exception = ApiFailure(503, "server_unavailable")
-        repeat(MAX_ATTEMPTS) { attempt ->
+        repeat(1) { attempt ->
             stateFlow.update {
                 it.copy(stage = if (reconnect || attempt > 0) Stage.Reconnecting else Stage.Connecting)
             }
             try {
-                loadCatalog()
+                if (emergencyStopped) throw CancellationException("Emergency stop")
                 if (state.value.vip != "active") throw ApiFailure(403, "vip_" + state.value.vip)
                 connectOnce(server)
                 return
@@ -499,7 +489,7 @@ internal class VpnController(private val app: Application) {
             clientSession = provisioned.getString("client_session_token")) as JSONObject)
         require(lease.device == device && lease.server == server && lease.expiry > Instant.now())
         active = lease
-        emitEvent(lease, "connect_started")
+
         val config = Config.Builder()
             .setInterface(Interface.Builder().setKeyPair(pair).parseAddresses(lease.addresses)
                 // Cloudflare through the tunnel: the node's own resolver (lease.dns) does not answer on some nodes.
@@ -524,7 +514,7 @@ internal class VpnController(private val app: Application) {
             if (backend.setState(tunnel, Tunnel.State.UP, config) != Tunnel.State.UP) throw ApiFailure(503, "server_unavailable")
         }
         val serverKey = Key.fromBase64(lease.serverKey)
-        val deadline = System.nanoTime() + 18_000_000_000
+        val deadline = System.nanoTime() + 10_000_000_000
         val tunnelDns = lease.dns.substringBefore(',').trim()
         val tunnelSource = lease.addresses.substringBefore(',').substringBefore('/').trim()
         while ((backend.getStatistics(tunnel).peer(serverKey)?.latestHandshakeEpochMillis() ?: 0L) == 0L) {
@@ -547,7 +537,7 @@ internal class VpnController(private val app: Application) {
             stateFlow.update { it.copy(stage = Stage.Connected, selected = server, connectedAt = Instant.now()) }
         }
         startLatencyProbe()
-        emitEvent(lease, "connected")
+        scope.launch { emitEvent(lease, "connected") }
     }
 
     private fun connection(lease: Lease) = obj("device_id" to lease.device, "server_id" to lease.server)
@@ -630,13 +620,7 @@ internal class VpnController(private val app: Application) {
         }
     }
 
-    fun disconnect() = submit {
-        wanted = null
-        cancelRetry()
-        stateFlow.update { it.copy(stage = Stage.Disconnecting) }
-        stopActive()
-        stateFlow.update { it.copy(stage = accessStage(it.vip), connectedAt = null) }
-    }
+    fun disconnect() = emergencyDisconnect()
 
     private fun attemptedDown() {
         val lease = active
