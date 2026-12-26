@@ -26,7 +26,7 @@ class VpnMonitor : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "io.lorevpn.DISCONNECT") {
-            controller.disconnect()
+            controller.emergencyDisconnect()
             return START_NOT_STICKY
         }
         manager.createNotificationChannel(NotificationChannel(channel, "VPN-соединение", NotificationManager.IMPORTANCE_LOW))
