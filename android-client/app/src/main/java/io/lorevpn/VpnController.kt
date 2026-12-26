@@ -60,6 +60,9 @@ class VpnApp : Application() {
 internal class VpnController(private val app: Application) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val exclusive = Mutex()
+    private val nativeLock = Any()
+    @Volatile private var emergencyStopped = false
+    @Volatile private var wanted: String? = null
     private val vault = Vault(app)
     private val preferences = app.getSharedPreferences("service", Context.MODE_PRIVATE)
     private val backend by lazy { GoBackend(app) }
@@ -72,7 +75,6 @@ internal class VpnController(private val app: Application) {
     private var heartbeat: Job? = null
     private var latencyProbe: Job? = null
     // The server the user wants; kept while the tunnel is down so it can be restored automatically.
-    private var wanted: String? = null
     private var retryJob: Job? = null
     private var retries = 0
     private val events = ArrayDeque<String>()
@@ -132,7 +134,7 @@ internal class VpnController(private val app: Application) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                applyFailure(failure)
+                if (!emergencyStopped) applyFailure(failure)
             }
         }
     }
@@ -301,6 +303,7 @@ internal class VpnController(private val app: Application) {
     }
 
     fun connect() = submit {
+        emergencyStopped = false
         val server = state.value.selected ?: throw ApiFailure(503, "server_unavailable")
         wanted = server
         cancelRetry()
@@ -358,7 +361,7 @@ internal class VpnController(private val app: Application) {
 
     /** Keeps trying to restore the wanted server with a growing pause, until it works or the user stops it. */
     private fun scheduleRetry(immediately: Boolean = false) {
-        if (!state.value.autoReconnect || wanted == null) return
+        if (emergencyStopped || !state.value.autoReconnect || wanted == null) return
         retryJob?.cancel()
         if (immediately) retries = 0
         val pause = if (immediately) 2L else retryDelaySeconds(++retries)
@@ -480,6 +483,7 @@ internal class VpnController(private val app: Application) {
     }
 
     private suspend fun connectOnce(server: String) {
+        if (emergencyStopped) throw CancellationException("Emergency stop")
         val direct = SiteRoutes.resolve(sites())
         val id = account ?: throw ApiFailure(401, "authentication_required")
         val alias = "wireguard:${api().origin}:$id"
@@ -515,7 +519,10 @@ internal class VpnController(private val app: Application) {
             .addPeer(Peer.Builder().parseEndpoint(tunnelEndpoint(lease.endpoint)).parsePublicKey(lease.serverKey)
                 .parseAllowedIPs(SiteRoutes.allowed(lease.routes, direct)).setPersistentKeepalive(lease.keepalive).build())
             .build()
-        if (backend.setState(tunnel, Tunnel.State.UP, config) != Tunnel.State.UP) throw ApiFailure(503, "server_unavailable")
+        synchronized(nativeLock) {
+            if (emergencyStopped) throw CancellationException("Emergency stop")
+            if (backend.setState(tunnel, Tunnel.State.UP, config) != Tunnel.State.UP) throw ApiFailure(503, "server_unavailable")
+        }
         val serverKey = Key.fromBase64(lease.serverKey)
         val deadline = System.nanoTime() + 18_000_000_000
         val tunnelDns = lease.dns.substringBefore(',').trim()
@@ -535,7 +542,10 @@ internal class VpnController(private val app: Application) {
         if (heartbeatRequiresReconnect(lease, confirmed.getString("endpoint"), confirmed.getString("server_public_key")) ||
             OffsetDateTime.parse(confirmed.getString("lease_expires_at")).toInstant() <= Instant.now())
             throw ApiFailure(503, "server_unavailable")
-        stateFlow.update { it.copy(stage = Stage.Connected, selected = server, connectedAt = Instant.now()) }
+        synchronized(nativeLock) {
+            if (emergencyStopped) throw CancellationException("Emergency stop")
+            stateFlow.update { it.copy(stage = Stage.Connected, selected = server, connectedAt = Instant.now()) }
+        }
         startLatencyProbe()
         emitEvent(lease, "connected")
     }
@@ -593,6 +603,33 @@ internal class VpnController(private val app: Application) {
         }
     }
 
+    // Bypass the API-operation mutex: a dead network must not prevent local shutdown.
+    fun emergencyDisconnect() {
+        emergencyStopped = true
+        wanted = null
+        cancelRetry()
+        heartbeat?.cancel()
+        latencyProbe?.cancel()
+        stateFlow.update { it.copy(stage = Stage.Disconnecting, retryAt = null) }
+        scope.launch {
+            val stopped = synchronized(nativeLock) {
+                runCatching {
+                    backend.setState(tunnel, Tunnel.State.DOWN, null)
+                    backend.getState(tunnel) == Tunnel.State.DOWN
+                }.getOrDefault(false)
+            }
+            if (stopped) {
+                app.stopService(Intent(app, VpnMonitor::class.java))
+                stateFlow.update { it.copy(stage = accessStage(it.vip), connectedAt = null, error = null) }
+                exclusive.withLock {
+                    if (emergencyStopped) stopActive()
+                }
+            } else {
+                stateFlow.update { it.copy(stage = Stage.Error, error = "Не удалось остановить VPN. Отключите его в настройках Android.") }
+            }
+        }
+    }
+
     fun disconnect() = submit {
         wanted = null
         cancelRetry()
@@ -604,7 +641,7 @@ internal class VpnController(private val app: Application) {
     private fun attemptedDown() {
         val lease = active
         active = null
-        runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) }
+        synchronized(nativeLock) { runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) } }
         if (lease != null) runCatching { api().authorized("connections/disconnect", connection(lease)) }
     }
 
