@@ -350,6 +350,10 @@ private fun Home(modifier: Modifier, state: VpnState, controller: VpnController,
                         if (connected) state.connectedAt?.let { Text("С " + it.toString().substring(11, 16) + " UTC") }
                         state.retryAt?.let { RetryCountdown(it) }
                     }
+                    OutlinedButton(onClick = { controller.emergencyDisconnect() },
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text("Экстренное отключение", color = MaterialTheme.colorScheme.error)
+                    }
                     if (state.retryAt != null && !connected) OutlinedButton(onClick = { controller.disconnect() },
                         modifier = Modifier.fillMaxWidth()) { Text("Остановить автоповтор") }
                     if (state.vip == "active") Button(
