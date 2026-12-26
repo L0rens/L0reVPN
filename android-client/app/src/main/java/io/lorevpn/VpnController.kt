@@ -257,7 +257,8 @@ internal class VpnController(private val app: Application) {
      * An expired session or VIP still takes effect.
      */
     fun refreshQuietly() = scope.launch {
-        exclusive.withLock {
+        if (state.value.stage in listOf(Stage.Connecting, Stage.Reconnecting, Stage.Disconnecting) || !exclusive.tryLock()) return@launch
+        try {
             try {
                 loadCatalog()
                 if (state.value.error == NO_CONNECTION) stateFlow.update { it.copy(error = null) }
@@ -268,6 +269,8 @@ internal class VpnController(private val app: Application) {
                 if (api != null && (api.code == 401 || api.detail.startsWith("vip_"))) applyFailure(failure)
                 else note("background_refresh ${api?.let { "${it.code}_${it.detail}" } ?: failure.javaClass.simpleName}")
             }
+        } finally {
+            exclusive.unlock()
         }
     }
 
@@ -321,6 +324,7 @@ internal class VpnController(private val app: Application) {
                     latencyProbe?.cancel()
                     stopActive()
                     requireCurrent(ticket)
+                    stateFlow.update { it.copy(stage = if (force) Stage.Reconnecting else Stage.Connecting, error = null) }
                     startMonitor()
                     connectOnce(server, ticket)
                     requireCurrent(ticket)
@@ -566,7 +570,7 @@ internal class VpnController(private val app: Application) {
                 } catch (failure: Exception) {
                     if (!commands.allows(ticket)) return@withLock false
                     // A brief API outage is not proof the VPN is down. Keep the valid lease.
-                    if (recoverable(failure) && lease.expiry > Instant.now().plusSeconds(35) &&
+                    if (active == lease && recoverable(failure) && lease.expiry > Instant.now().plusSeconds(35) &&
                         synchronized(nativeLock) { backend.getState(tunnel) == Tunnel.State.UP }) {
                         note("heartbeat_transient")
                         return@withLock true
