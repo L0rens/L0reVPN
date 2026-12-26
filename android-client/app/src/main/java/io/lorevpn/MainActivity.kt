@@ -90,6 +90,15 @@ class MainActivity : ComponentActivity() {
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    private fun requestNotificationsOnce() {
+        if (Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences("service", MODE_PRIVATE)
+        if (prefs.getBoolean("notification_permission_requested", false)) return
+        prefs.edit().putBoolean("notification_permission_requested", true).apply()
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     private fun connect() {
         val intent = VpnService.prepare(this)
         if (intent != null) vpnPermission.launch(intent) else controller.connect()
@@ -101,14 +110,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val model: ClientModel = viewModel()
             val state by model.state.collectAsStateWithLifecycle()
+            LaunchedEffect(state.login) {
+                if (state.login != null) requestNotificationsOnce()
+            }
             TerminalTheme { accent, change, animate ->
                 Surface(Modifier.fillMaxSize()) {
-                    ClientScreen(state, model, ::connect, accent, change, animate) {
-                        if (Build.VERSION.SDK_INT >= 33 &&
-                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    }
+                    ClientScreen(state, model, ::connect, accent, change, animate)
                 }
             }
         }
@@ -121,11 +128,10 @@ class ClientModel(application: Application) : AndroidViewModel(application) {
 }
 
 @Composable
-private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Unit, accent: Color, change: (Color) -> Unit, animate: (Boolean) -> Unit, notifications: () -> Unit) {
+private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Unit, accent: Color, change: (Color) -> Unit, animate: (Boolean) -> Unit) {
     val controller = model.controller
     var screen by rememberSaveable { mutableStateOf("home") }
     var selectedDetails by rememberSaveable { mutableStateOf<String?>(null) }
-    var legal by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(state.login) {
         if (state.login == null) screen = "home"
         else while (true) {
@@ -134,16 +140,6 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
         }
     }
     BackHandler(enabled = screen != "home") { screen = if (screen == "settings") "home" else "settings" }
-    if (legal != null) AlertDialog(
-        onDismissRequest = { legal = null },
-        title = { Text(legal.orEmpty()) },
-        text = { Text(when (legal) {
-            "Условия использования" -> "Используйте VPN только с разрешённым аккаунтом. Соблюдайте законы, применимые в вашей стране и стране узла. Спам и вмешательство в чужие системы запрещены. За условиями обслуживания обращайтесь к администратору."
-            "Конфиденциальность" -> "Сервис хранит данные аккаунта, устройства и события подключения для работы VPN. Содержимое трафика не сохраняется. Приватный ключ устройства защищён Android Keystore."
-            else -> "L0reVPN ${BuildConfig.VERSION_NAME}. За помощью обращайтесь к администратору сервиса."
-        }) },
-        confirmButton = { TextButton(onClick = { legal = null }) { Text("Закрыть") } },
-    )
     val details = state.nodes.find { it.id == selectedDetails }
     if (details != null) AlertDialog(
         onDismissRequest = { selectedDetails = null },
@@ -178,19 +174,10 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
             state.loading -> Box(content, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             state.login == null -> AuthScreen(content, state, controller)
             screen == "settings" -> LazyColumn(content, verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                item {
-                    Text("Настройки", style = MaterialTheme.typography.headlineMedium)
-                    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Eye()
-                        Column(Modifier.weight(1f)) {
-                            Text(state.login, fontWeight = FontWeight.Bold)
-                            if (state.vip == "active") Mono("VIP " + (state.vipExpiry?.take(10) ?: "активен"))
-                        }
-                    }
-                }
+                item { Text("Настройки", style = MaterialTheme.typography.headlineMedium) }
                 item { Appearance(accent, change, animate) }
                 item {
+                    Text("Подключение", style = MaterialTheme.typography.titleLarge)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -202,17 +189,34 @@ private fun ClientScreen(state: VpnState, model: ClientModel, connect: () -> Uni
                     }
                 }
                 item {
-                    OutlinedButton(onClick = { screen = "split" }) {
-                        Text("Раздельный туннель · сайты")
+                    Text("Аккаунт", style = MaterialTheme.typography.titleLarge)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Eye()
+                        Column(Modifier.weight(1f)) {
+                            Text(state.login, fontWeight = FontWeight.Bold)
+                            if (state.vip == "active") Mono("VIP " + (state.vipExpiry?.take(10) ?: "активен"))
+                        }
                     }
                 }
-                item { OutlinedButton(onClick = { controller.devices(); screen = "devices" }) { Text("Устройства") } }
-                item { OutlinedButton(onClick = notifications) { Text("Уведомления") } }
-                item { TextButton(onClick = { screen = "author" }) { Text("От автора") } }
-                items(listOf("О приложении", "Условия использования", "Конфиденциальность")) { item ->
-                    TextButton(onClick = { legal = item }) { Text(item) }
+                item {
+                    OutlinedButton(onClick = { screen = "split" }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Раздельный туннель")
+                    }
                 }
-                item { OutlinedButton(onClick = { controller.logout() }) { Text("Выйти") } }
+                item {
+                    OutlinedButton(onClick = { controller.devices(); screen = "devices" }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Устройства")
+                    }
+                }
+                item {
+                    OutlinedButton(onClick = { screen = "author" }, modifier = Modifier.fillMaxWidth()) { Text("От автора") }
+                }
+                item {
+                    OutlinedButton(onClick = { controller.logout() }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Выйти из аккаунта", color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
             screen == "split" -> SplitTunnelScreen(content, state, controller) { screen = "settings" }
             screen == "author" -> {
