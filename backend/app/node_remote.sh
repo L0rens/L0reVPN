@@ -73,6 +73,13 @@ stage=firewall
 if command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active$'; then
     ufw allow 51820/udp
     ufw allow 51820/tcp
+    ufw allow in on l0revpn from "10.${POOL}.0.0/16" to "10.${POOL}.0.1" port 53 proto udp
+    ufw allow in on l0revpn from "10.${POOL}.0.0/16" to "10.${POOL}.0.1" port 53 proto tcp
+    ufw route allow in on l0revpn out on "$uplink" from "10.${POOL}.0.0/16" to any
+    if grep -Eq '^IPV6=yes([[:space:]]|$)' /etc/default/ufw; then
+        printf -v pool_hex '%x' "$POOL"
+        ufw route allow in on l0revpn out on "$uplink" from "fd64:7669:7076:${pool_hex}::/64" to any
+    fi
 fi
 if [ -n "${API_UPSTREAM:-}" ]; then
     # Apps whose provider blocks the API server reach it through this node (deploy/api-endpoints.txt).
